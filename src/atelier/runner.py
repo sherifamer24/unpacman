@@ -139,6 +139,7 @@ class RunHandle:
         self.error: str | None = None
 
         self.proc: asyncio.subprocess.Process | None = None
+        self._portable_task: asyncio.Task[None] | None = None
         self.pgid: int | None = None
         # A run is a sequence of passes. Almost always one; a harness with a
         # critique loop has a draft, then alternating critique and revision
@@ -357,6 +358,14 @@ class RunHandle:
                 "budget_usd": pass_plan.budget_usd,
             }))
 
+        if self.plan.harness.metadata.get("portable_reader"):
+            self._stdin_closed = True
+            self.set_state(RunState.RUNNING)
+            self.clock.mark_active()
+            self._portable_task = asyncio.create_task(self._portable_pass(pass_plan))
+            asyncio.create_task(self._await_portable(self._portable_task))
+            return
+
         # A Claude Code reading pass gets a private scratch of its own as it
         # starts (access.attach_claude_scratch), removed when it ends.
         if (self.plan.harness.kind == "read"
@@ -410,6 +419,57 @@ class RunHandle:
             asyncio.create_task(self._pump_stderr(), name=f"stderr:{self.run_id}"),
         ]
         asyncio.create_task(self._await_exit(), name=f"wait:{self.run_id}")
+
+    async def _portable_pass(self, stage: PassPlan) -> None:
+        from deslopify.app import library, portable
+
+        if self.plan.harness.variant == "search":
+            paper = library.load_paper(self.cfg, self.plan.problem.slug)
+            await portable.literature_search(paper.query, self.plan.cwd / "progress" / "reading")
+            return
+        system, prompt = portable.editor_prompt(self.plan, stage)
+        limit = portable.MAX_OUTPUT
+        if self.plan.budget_tokens_out:
+            limit = min(limit, self.plan.budget_tokens_out - self.totals.tok_out)
+        price = self.cfg.prices.lookup(stage.model)
+        if self.plan.budget_usd and price:
+            remaining = self.plan.budget_usd - self.totals.cost_computed
+            # Allow for uncached input at up to a token per UTF-8 byte.
+            remaining -= (len(system.encode()) + len(prompt.encode()) + 100) * price.input / 1e6
+            if remaining <= 0:
+                raise portable.ReaderError("This request would exceed the remaining money cap.")
+            if price.output:
+                limit = min(limit, int(remaining * 1e6 / price.output))
+        if limit <= 0:
+            raise portable.ReaderError("There is no remaining output budget.")
+        chunks: list[str] = []
+        async for kind, value in portable.chat(
+                self.cfg, stage.account or "", stage.model, system, prompt,
+                effort=stage.effort, timeout=None, max_tokens=limit):
+            if kind == "delta":
+                chunks.append(value)
+            else:
+                counts = {**value["counts"], "final": True, "num_turns": 1,
+                          "total_cost_usd": value["cost"]}
+                self._apply_usage(counts)
+                self.emit(Event(type=ev.USAGE, run_id=self.run_id, payload=counts))
+        portable.save_stage(self.plan, stage, "".join(chunks))
+
+    async def _await_portable(self, task: asyncio.Task[None]) -> None:
+        from deslopify.app.portable import ReaderError
+
+        code = 0
+        try:
+            await task
+        except asyncio.CancelledError:
+            code = 1
+        except (ReaderError, OSError, ValueError) as exc:
+            code = 1
+            self.error = str(exc)
+            self.emit(Event(type=ev.ERROR, run_id=self.run_id, payload={"message": self.error}))
+        finally:
+            self._portable_task = None
+        await self._after_exit(code)
 
     # ----------------------------------------------------------------- pumps
 
@@ -904,7 +964,7 @@ class RunHandle:
             return False
 
     async def freeze(self) -> bool:
-        if self.state.terminal or self.state is RunState.FROZEN:
+        if self._portable_task or self.state.terminal or self.state is RunState.FROZEN:
             return False
         if not self._signal_group(signal.SIGSTOP):
             return False
@@ -926,6 +986,10 @@ class RunHandle:
     async def _escalate(self, *, immediate: bool = False) -> None:
         """Close stdin, then SIGINT, SIGTERM, SIGKILL until the process is gone."""
         await self._close_stdin()
+        if self._portable_task is not None:
+            self._portable_task.cancel()
+            await asyncio.shield(self._exit_future)
+            return
         if self.proc is None:
             return
         stages = [(signal.SIGINT, SIGINT_TO_SIGTERM),
@@ -949,7 +1013,7 @@ class RunHandle:
         self.set_state(RunState.STOPPING, reason)
         self.ended_reason = reason
 
-        if self.proc is None:
+        if self.proc is None and self._portable_task is None:
             await self._close_stdin()
             await self._finalize(RunState.CANCELLED, reason)
             return
@@ -974,7 +1038,10 @@ class RunHandle:
         self._ending_run = True
         if self.state is RunState.FROZEN:
             await self.thaw()
-        self._signal_group(signal.SIGKILL)
+        if self._portable_task is not None:
+            await self._escalate(immediate=True)
+        else:
+            self._signal_group(signal.SIGKILL)
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(asyncio.shield(self._exit_future), timeout=8.0)
         if (self.cfg.git.enabled and self.plan.spec.mode != "oneshot"
@@ -996,6 +1063,9 @@ class RunHandle:
             code = await self.proc.wait()
         except Exception:                                        # noqa: BLE001
             code = -1
+        await self._after_exit(code)
+
+    async def _after_exit(self, code: int) -> None:
         if not self._exit_future.done():
             self._exit_future.set_result(code)
 
@@ -1089,6 +1159,8 @@ class RunHandle:
         return diagram_problems(self._files / "progress/reading", True, text)
 
     async def _complete_writer_if_needed(self, *, ok: bool) -> bool:
+        if self.plan.harness.metadata.get("portable_reader"):
+            return False
         writer = self.current.role == "draft"
         reviser = self.current.role == self.plan.harness.loop.reviser
         if (not ok or self._ending_run or self.state.terminal
@@ -1153,6 +1225,16 @@ class RunHandle:
         return True
 
     async def _export_reading(self) -> None:
+        if self.plan.harness.metadata.get("portable_reader"):
+            from deslopify.app.portable import write_text
+            from deslopify.summary_pdf import dated_guide
+
+            reading = self._files / "progress" / "reading"
+            guide = reading / "guide.md"
+            if guide.is_file():
+                ensure_source_scope_notice(reading, self.plan.run_dir / "source-scope.json")
+                write_text(reading / "companion.md", dated_guide(guide))
+            return
         if self.plan.harness.kind != "read" or (
                 self.plan.harness.contract != "companion"
                 and not (self.plan.harness.variant or "").startswith("multi-")):
@@ -1226,7 +1308,8 @@ class RunHandle:
         reading working in a snapshot of its own — every reading a launcher
         starts. A reading in the problem's own folder, which only tests and
         previews make, keeps the lab's way of finishing in that folder."""
-        return self.plan.harness.kind == "read" and self.plan.cwd != self.plan.problem.root
+        return (self.plan.harness.kind == "read" and self.plan.cwd != self.plan.problem.root
+                and not self.plan.harness.metadata.get("portable_reader"))
 
     @property
     def _files(self) -> Path:

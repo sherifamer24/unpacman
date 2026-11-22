@@ -134,6 +134,10 @@ def slugify(name: str, taken: set[str]) -> str:
     slug = _SLUG_OK.sub("-", stem).strip("-")[:48].strip("-")
     if not slug or not slug[0].isalnum():
         slug = f"paper-{slug}".strip("-")
+    import os
+
+    if hasattr(os.path, "isreserved") and os.path.isreserved(slug):
+        slug = f"paper-{slug}"
     base, n = slug, 2
     while slug in taken:
         slug, n = f"{base}-{n}", n + 1
@@ -791,22 +795,24 @@ COMPANION_FILES = ("companion.pdf", "companion.tex", "map.pdf", "map.mmd", "grap
 def read_companion(paper: Paper, reading: Path) -> Companion | None:
     """The companion in one reading's folder, cut into sections."""
     from deslopify.summary_pdf import dated_guide, normalise_companion_title
+    from .portable import enabled
 
     guide = reading / "guide.md"
     if not guide.is_file():
         return None
     text = dated_guide(guide)
+    names = (*COMPANION_FILES, "companion.md") if enabled() else COMPANION_FILES
     if paper.kind != "paper":
         # Not a companion to one paper: its method decides its sections.
         preamble, sections = split_free(text)
-        files = {name: name for name in COMPANION_FILES if (reading / name).is_file()}
+        files = {name: name for name in names if (reading / name).is_file()}
         return Companion(title=paper.title, preamble=preamble, sections=sections,
                          files=files, missing=[],
                          results=read_results(reading) if paper.kind == "search" else None)
     preamble, sections = split_guide(text)
 
     files = {}
-    for name in COMPANION_FILES:
+    for name in names:
         if (reading / name).is_file():
             files[name] = name
     if paper.source.is_file():
@@ -889,7 +895,7 @@ def artefact_path(paper: Paper, reading: Path, name: str) -> Path | None:
     """Resolve a file the interface is allowed to serve."""
     if name == "source.pdf":
         return paper.source if paper.kind == "paper" and paper.source.is_file() else None
-    allowed = {*COMPANION_FILES, "guide.md", "review-log.md"}
+    allowed = {*COMPANION_FILES, "guide.md", "companion.md", "review-log.md"}
     if name not in allowed:
         return None
     path = reading / name

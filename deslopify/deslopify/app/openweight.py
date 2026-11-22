@@ -758,7 +758,9 @@ class Discovery:
         running; OpenRouter's suggestions, if a key is saved. Blocking (it may
         ask Ollama, and fetch the catalogue): run it in a thread."""
         out: dict[str, list[Model]] = {OLLAMA: [], OPENROUTER: [], DEEPSEEK: []}
-        status = self.ollama()
+        from .portable import enabled
+
+        status = {} if enabled() else self.ollama()
         if status.get("running"):
             out[OLLAMA] = list(status["models"])
         if has_key(self.cfg):

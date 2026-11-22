@@ -1098,6 +1098,13 @@ def _compile_pass(cfg: Config, *, problem: Problem, harness: Harness, spec: RunS
         else f"completion-{completion_attempt}"
     pass_dir = invocation_dir / completion_dir if completion_session_id else invocation_dir
     pass_dir.mkdir(parents=True, exist_ok=True)
+    if harness.metadata.get("portable_reader"):
+        return PassPlan(index=index, role=role, label=label, round=round_no,
+                        dir=pass_dir, prompt=prompt, system_append=system_append,
+                        argv=[], env={}, budget_usd=budget_usd,
+                        budget_minutes=budget_minutes, budget_tokens_out=budget_tokens_out,
+                        budget_turns=budget_turns, writes=list(writes), provider=provider,
+                        account=account.id if account else None, model=model, effort=effort)
     adapter = get_adapter(provider)
 
     if system_append and not adapter.capabilities.system_prompt:
@@ -1683,6 +1690,12 @@ def plan_run(cfg: Config, problem: Problem, harness: Harness, spec: RunSpec,
                 "omitted_indices": omitted_indices,
             }, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    if harness.metadata.get("portable_reader"):
+        text = source_excerpt.read_text(encoding="utf-8") if source_excerpt else document_text
+        if not text.strip() and harness.variant != "search":
+            raise ValueError("This paper has no extractable text. Upload a PDF with a text layer.")
+        (run_dir / "portable-source.txt").write_text(text, encoding="utf-8")
+
     if harness.metadata.get("include_proof_map") and source_excerpt is None:
         source_excerpt = run_dir / "source-excerpt.txt"
         source_excerpt.write_text(document_text, encoding="utf-8")
@@ -1768,6 +1781,7 @@ def plan_run(cfg: Config, problem: Problem, harness: Harness, spec: RunSpec,
             "account": account.id if account else None,
             "model": model, "effort": effort, "cwd": str(cwd),
             "include_proof_map": bool(harness.metadata.get("include_proof_map")),
+            "portable_reader": bool(harness.metadata.get("portable_reader")),
             # Which AI runs each pass; the same throughout unless the run
             # asked otherwise (RunSpec.role_agents).
             "agents": agents,

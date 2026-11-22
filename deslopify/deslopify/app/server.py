@@ -40,7 +40,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from atelier.compile import next_session_number, plan_run
-from atelier.config import Config, load_config
+from atelier.config import Account, Config, load_config
 from atelier.db import Database, get_db
 from atelier.events import EventHub, get_hub
 from atelier.harnesses import Harness, HarnessError, get_harness, load_harness
@@ -51,7 +51,7 @@ from atelier.spec import RunSpec, new_run_id
 from deslopify.source import SourceError, pdf_page_count
 
 from . import (agents, arxiv, catalog, conversations, cv, explain, fetch, firstask, instance, library,
-               method, news, openweight, questions, ready, readings, removal, security,
+               method, news, openweight, portable, questions, ready, readings, removal, security,
                updates)
 from .library import Paper, artefact_path, create_paper, list_papers, load_paper
 
@@ -609,7 +609,11 @@ def create_app(cfg: Config | None = None, *, model: str | None = None,
     cfg = openweight.with_accounts(cfg)
     # The accounts in a dict of the reader's own: a sign-in of unpacman's own
     # changes them in place (signins.py), for everything below at once.
-    cfg = replace(cfg, accounts=dict(cfg.accounts))
+    cfg = replace(cfg, accounts={key: account for key, account in cfg.accounts.items()
+                                 if not portable.enabled() or key in portable.ENDPOINTS})
+    if portable.enabled():
+        cfg.accounts["arxiv"] = Account(id="arxiv", provider="open", auth="local",
+                                        label="arXiv", max_concurrent=1)
     # Kept beside atelier.local.toml, and like it never committed.
     edits = method.Method(cfg, method_dir or cfg.root / "method.local")
     db = get_db(cfg.db_path)
@@ -693,7 +697,8 @@ def create_app(cfg: Config | None = None, *, model: str | None = None,
     # A refused tab of its own says how unpacman is opened again: from the
     # Start menu on Windows (wsl.py), from its icon elsewhere.
     app.add_middleware(security.LocalControlSecurity, token=token,
-                       launcher="from the Start menu" if ready.platform_name() == "wsl"
+                       launcher="with Start unpacman.cmd" if portable.enabled()
+                       else "from the Start menu" if ready.platform_name() == "wsl"
                        else "from its icon")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(trusted_hosts),
                        www_redirect=False)
@@ -1002,7 +1007,8 @@ def create_app(cfg: Config | None = None, *, model: str | None = None,
                            pinned=st.model is not None or st.effort is not None,
                            max_usd=st.max_usd, max_minutes=st.max_minutes)
         for group in menu["groups"]:
-            group["signed_in"] = now.signed_in(group["provider"], group["account"])
+            group["signed_in"] = (group["account"] == "arxiv"
+                                  or now.signed_in(group["provider"], group["account"]))
             # Signed in, but unable to read here: too old for a reading's
             # protections, or installed without a part it needs (ready.py).
             unfit = next((a.outdated for a in now.ais if a.outdated and a.signed_in
@@ -1015,7 +1021,8 @@ def create_app(cfg: Config | None = None, *, model: str | None = None,
                 # In the reader's words: what this AI lacks, and what to do.
                 group["not_ready"] = " ".join(now.blocking(
                     group["provider"], group["account"], latex=False))
-        menu["ready"] = {"ok": now.ok, "tex": now.tex.ready, "blocking": now.blocking()}
+        menu["ready"] = {"ok": now.ok, "tex": now.portable or now.tex.ready,
+                         "blocking": now.blocking()}
         # The steps a reading at this level has, each of which may be given to
         # another AI; a one-pass search has no separate review step.
         roles = agents.step_roles(harness)
@@ -1252,6 +1259,8 @@ def create_app(cfg: Config | None = None, *, model: str | None = None,
         """Install Claude Code, Codex or LaTeX, or sign in to one of the AIs."""
         st = state_of(request)
         assert st.ready is not None
+        if portable.enabled():
+            raise HTTPException(400, "Configure a model API key in Getting ready.")
         if kind.startswith("install-") and ready.platform_name() not in ("mac", "wsl", "linux"):
             raise HTTPException(400, "Installing from this page is for a Mac, or Linux (under "
                                      "WSL, on Windows). Install it as the README describes, "
@@ -1596,9 +1605,9 @@ def create_app(cfg: Config | None = None, *, model: str | None = None,
                 await asyncio.to_thread(library.source_page_count, paper))
         except (ProblemError, SourceError) as exc:
             raise HTTPException(400, str(exc)) from exc
-        harness = _reading_harness(harness, include_map=(
-            body.get("include_map") is True and paper.kind == "paper"))
-        if _asks_open(st, body):
+        harness = portable.reading_method(_reading_harness(harness, include_map=(
+            body.get("include_map") is True and paper.kind == "paper")))
+        if (portable.enabled() and paper.kind != "search") or _asks_open(st, body):
             await _refresh_open(st)
         offers, default = _offers(st, harness)
         try:
@@ -1611,16 +1620,18 @@ def create_app(cfg: Config | None = None, *, model: str | None = None,
         role_agents, step_agents = _step_agents(harness, offers, agent, body.get("steps"))
         # A model on this Mac reads with its copy that holds a whole paper —
         # and a paper longer than even that is refused here, not mid-reading.
-        agent, step_agents, role_agents = await _whole_paper(
-            st, paper, agent, step_agents, role_agents)
+        native_search = portable.enabled() and paper.kind == "search"
+        if not native_search:
+            agent, step_agents, role_agents = await _whole_paper(
+                st, paper, agent, step_agents, role_agents)
 
         # Before anything is spent: a reading that cannot finish — no sign-in,
         # no LaTeX to typeset its companion — is refused here, not after its
         # first pass has been paid for. Every AI the reading will use is asked.
         assert st.ready is not None
-        now = await st.ready.aget(fresh=True)
         missing: list[str] = []
-        for who in _distinct([agent, *step_agents.values()]):
+        now = None if native_search else await st.ready.aget(fresh=True)
+        for who in _distinct([agent, *step_agents.values()]) if now else []:
             # A paper and a collection both finish with a typeset companion. A
             # literature search is the one kind of reading that has no PDF.
             for line in now.blocking(who.provider, who.account,
@@ -2079,6 +2090,9 @@ def create_app(cfg: Config | None = None, *, model: str | None = None,
                  ".tex": "application/x-tex; charset=utf-8"}.get(
             path.suffix.lower(), "text/plain; charset=utf-8")
         headers = {"Cache-Control": "no-cache"}
+        if name == "companion.md":
+            return FileResponse(path, media_type=media, headers=headers,
+                                filename=f"{slug}-companion.md")
         if name == "guide.md":
             from deslopify.summary_pdf import dated_guide
 
@@ -2447,7 +2461,7 @@ def _harness(st: AppState, level: str | None = None) -> Harness:
     ids = [readings.harness_id(level)] if level in library.ALL_LEVELS else []
     for hid in (*ids, readings.FAMILY):
         try:
-            return get_harness(st.cfg.harnesses_dir, hid)
+            return portable.reading_method(get_harness(st.cfg.harnesses_dir, hid))
         except HarnessError:
             continue
     raise HTTPException(500, "The reading method could not be loaded.")
@@ -2659,7 +2673,7 @@ async def _refresh_open(st: AppState) -> None:
 async def _refresh_models(st: AppState) -> None:
     """Ask Claude Code and Codex which models they offer, where the answer kept
     is old (in a thread: it runs each program once, briefly)."""
-    if st.catalog is None:
+    if portable.enabled() or st.catalog is None:
         return
     with contextlib.suppress(Exception):
         await asyncio.to_thread(st.catalog.refresh)
@@ -2672,11 +2686,14 @@ def _key_host(raw: Any) -> str:
 
 
 def _offers(st: AppState, harness: Harness) -> tuple[list[agents.Offer], agents.Agent | None]:
+    if portable.enabled() and harness.id == readings.harness_id("search"):
+        offer = agents.Offer("arxiv", "open", "arXiv", ("arxiv",), (), "arxiv")
+        return [offer], agents.Agent("arxiv", "open", "arxiv", "low")
     found = st.discovery.snapshot() if st.discovery is not None else {}
     # A literature search lives on web search, which open-weight models do not
     # have here (atelier.providers.openweight): they would answer from memory —
     # except DeepSeek's own service, which runs Claude Code's search itself.
-    if harness.id == readings.harness_id("search"):
+    if harness.id == readings.harness_id("search") and not portable.enabled():
         found = {host: models for host, models in found.items() if host in openweight.SEARCHES}
     offers = agents.offered(st.cfg, harness, extra=st.model, open_models=found,
                             catalog=st.catalog.snapshot() if st.catalog is not None else None)
@@ -2750,7 +2767,7 @@ async def _ensure_collection_companion(paper: Paper, reading: readings.Reading) 
 
     guide = reading.guide
     pdf = reading.dir / "companion.pdf"
-    if _collection_pdf_is_current(reading, pdf) or not guide.is_file():
+    if portable.enabled() or _collection_pdf_is_current(reading, pdf) or not guide.is_file():
         return pdf if pdf.is_file() else None
 
     lock = _COLLECTION_COMPILATIONS.setdefault(str(pdf), asyncio.Lock())

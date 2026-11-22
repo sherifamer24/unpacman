@@ -166,7 +166,7 @@ def guide_problems(reading: Path, contract: str) -> list[str]:
     text = guide.read_text(encoding="utf-8", errors="replace")
     if not text.strip():
         return ["Missing or empty guide: guide.md"]
-    if contract == "companion":
+    if contract in ("companion", "markdown"):
         sections = re.split(r"(?m)^##\s+(.+)\n", text)
         for i in range(1, len(sections), 2):
             if not sections[i + 1].strip():
@@ -245,11 +245,19 @@ def copy_reading_work(runs: Path, parent_id: str, problem: str, destination: Pat
     # working folder: copy it without ever following a link (refusing one,
     # as the check before copying always did), and look only at the copy.
     try:
-        copy_without_links(workspace, destination)
+        native = config.get("resolved", {}).get("portable_reader") is True
+        if native:
+            check_job_tree(workspace)
+            shutil.copytree(workspace, destination)
+        else:
+            copy_without_links(workspace, destination)
         reading = destination / "progress" / "reading"
         if archived.is_dir():
             reading.mkdir(parents=True, exist_ok=True)
-            copy_without_links(archived, reading, into_existing=True)
+            if native:
+                shutil.copytree(archived, reading, dirs_exist_ok=True)
+            else:
+                copy_without_links(archived, reading, into_existing=True)
         else:
             draft_in(reading)
     except BaseException:

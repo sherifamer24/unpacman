@@ -6,7 +6,7 @@ import * as ready from './ready.js';
 import * as feedback from './feedback.js';
 import * as signup from './news.js';
 import * as about from './about.js';
-import { copyKey, onLinux, onWindows } from './place.js';
+import { copyKey, onLinux, onWindows, portable } from './place.js';
 
 let last = null;              // the last /api/update answer
 
@@ -126,6 +126,7 @@ export async function quit() {
         ? 'To open it again, choose Unpacman in your applications menu (search for “unpacman”).'
         : 'To open it again, double-click Unpacman in your Applications folder — or press ⌘ Space, '
           + 'type “unpacman”, and press Return.')
+      : portable ? 'To open it again, double-click Start unpacman.cmd.'
       : onWindows ? 'To open it again, choose Unpacman in the Start menu (type “unpacman”).'
         : 'To open it again, start it the way you started it before.' }),
     h('p', { class: 'stopped-sub', text: 'You can close this tab.' })));

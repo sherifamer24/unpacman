@@ -24,7 +24,7 @@ import * as signup from './news.js';
 import * as about from './about.js';
 import { askFirst } from './questions.js';
 import { createSearchPapers } from './search-papers.js';
-import { onMac } from './place.js';
+import { onMac, portable } from './place.js';
 import { numberSection } from './headings.js';
 
 // ------------------------------------------------------------------ dom
@@ -949,7 +949,8 @@ function showChoice(paper, drop, chosen, { fresh, back = null, readings = null, 
       h('label', { class: 'ask', for: 'search-q', text: 'What are you looking for?' }),
       question,
       h('p', { class: 'launch-note',
-               text: 'unpacman looks on arXiv, zbMATH Open, OpenAlex and the wider web, '
+               text: portable ? 'Search the arXiv catalogue by keyword and add matching papers to your library.'
+                     : 'unpacman looks on arXiv, zbMATH Open, OpenAlex and the wider web, '
                      + 'confirms every paper it lists at its source, and lists them with '
                      + 'references and links. Any paper with an open PDF can then be added '
                      + 'here, to read, in one click.' }),
@@ -1048,7 +1049,7 @@ function showChoice(paper, drop, chosen, { fresh, back = null, readings = null, 
     unread,
     what,
     panel,
-    kind === 'paper' ? h('label', { class: 'reading-addon' }, mapToggle,
+    kind === 'paper' && !portable ? h('label', { class: 'reading-addon' }, mapToggle,
       h('span', {}, h('b', { text: 'For pure math papers, add a one-page diagram (optional)' }))) : null,
     forYou,
     h('div', { class: 'launch' }, start,
@@ -1164,6 +1165,8 @@ const unbroken = (name) => name.replace(/-/g, '‑');
 // models on this Mac, or reached through OpenRouter — so that their references
 // may come from memory. Null when every one searches.
 function blindNote(groups, models) {
+  if (portable) return h('div', { class: 'agent-warn',
+    text: 'The selected provider receives extracted paper text and your reading preferences.' });
   const blind = groups.filter(x => x.provider === 'open' && !x.web);
   if (!blind.length) return null;
   const local = blind.some(x => x.account === 'ollama');
@@ -1193,6 +1196,10 @@ function blindNote(groups, models) {
 // `latex`, whether what is started needs LaTeX (only searches do not).
 async function agentPanel(box, onChange, opts = {}) {
   const { level = null, latex = true } = opts;
+  if (portable && level === 'search') {
+    onChange({ pick: {}, valid: true });
+    return;
+  }
   const menu = level ? await settings.menuFor(level) : await settings.menu();
   if (!menu) {                             // the server's own default still applies
     onChange({ pick: {}, valid: true });
@@ -1213,8 +1220,8 @@ async function agentPanel(box, onChange, opts = {}) {
   }
   if (!groups.length || !menu.default) {
     mount(box, h('div', { class: 'agent-warn' },
-      'No AI is installed to read with here. ',
-      h('a', { href: '#/ready', text: 'Getting ready' }), ' installs one.'));
+      portable ? 'Add a model API key in ' : 'No AI is installed to read with here. ',
+      h('a', { href: '#/ready', text: 'Getting ready' }), portable ? '.' : ' installs one.'));
     onChange({ pick: null, valid: false, none: true });
     return;
   }
@@ -1827,8 +1834,9 @@ function paintReading(view, status) {
   if (run?.running) {
     mount(foot,
       h('span', { text: `You can close this page; the ${kind === 'search' ? 'search' : 'reading'} `
-                        + `continues, and unpacman keeps the ${onMac ? 'Mac' : 'computer'} awake `
-                        + 'until it is done. Closing the lid would pause it.'
+                        + (portable ? 'continues while the app is running.'
+                          : `continues, and unpacman keeps the ${onMac ? 'Mac' : 'computer'} awake `
+                            + 'until it is done. Closing the lid would pause it.')
                         // On Windows, unpacman is its own window (wsl.py).
                         + (onMac ? '' : ' Keep unpacman’s own window open.') }),
       kind === 'search' ? null : h('a', { class: 'linkish', href: `#/p/${slug}/paper`,
@@ -2185,7 +2193,10 @@ async function renderCompanion(slug, level = null, run = null, status = null, { 
   // either. DeepSeek's own service searches (`web`).
   const remembered = (a) => a?.provider === 'open' && !a.web;
   const blind = [by.agent, ...stepsBy.map(st => st.agent)].filter(remembered);
-  if (blind.length) {
+  if (portable) {
+    head.push(h('div', { class: 'notice',
+      text: 'This companion is based on the text extracted from the supplied papers.' }));
+  } else if (blind.length) {
     const local = blind.some(a => a.account === 'ollama');
     const hosted = blind.filter(a => a.account !== 'ollama');
     const where = hosted.every(a => a.account === 'openrouter') ? 'through OpenRouter'
@@ -2344,6 +2355,10 @@ async function renderCompanion(slug, level = null, run = null, status = null, { 
   }
   // Since the method's twelfth version the PDF is typeset from a LaTeX source
   // the reading keeps; it is the thing to take away and edit.
+  if (doc.files['companion.md']) {
+    files.push(h('a', { href: `/api/papers/${slug}/file/companion.md${from}`,
+                        download: '', text: 'Download companion as Markdown' }));
+  }
   if (doc.files['companion.tex']) {
     files.push(h('a', { href: `/api/papers/${slug}/file/companion.tex${from}`,
                         download: '', text: 'Its LaTeX source' }));

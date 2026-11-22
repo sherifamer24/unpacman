@@ -34,3 +34,5 @@ web/css/pygments.css
 # and a thesis PDF. Someone else's work, fetchable from the URLs recorded in
 # deslopify/references.md — not ours to redistribute, and not small.
 deslopify/refs/
+
+/dist/

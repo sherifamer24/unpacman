@@ -365,7 +365,7 @@ function hostCard(host, accounts, now, root, onDone) {
   const installing = jobsShown.get('install-claude')?.state === 'running';
   const lines = [];
   const actions = [];
-  if (!claude) {
+  if (!now.portable && !claude) {
     lines.push(installing ? `Claude Code, which ${name} reads through, is being installed (see Claude, above).`
       : `${name} reads through Claude Code, which is not installed. No Claude plan is needed for it.`);
     if (now.installable && !installing) {
@@ -566,6 +566,7 @@ function draw(root, now, onDone) {
   const guarded = !!now.protection?.needed;
   const head = now.ok
     ? 'Everything a reading needs is in place.'
+    : now.portable ? 'Add a DeepSeek or OpenRouter API key to generate companions and explanations.'
     : guarded
       ? 'Before the first reading, unpacman needs three things on this computer: an AI to read '
         + 'with, LaTeX to typeset what it writes, and a sandbox to read in. Each takes one click '
@@ -579,22 +580,22 @@ function draw(root, now, onDone) {
     h('p', { class: 'ready-lede', text: head }),
     h('h2', { class: 'ready-h' }, h('span', { class: 'ready-n', text: '1' }), 'An AI to read with',
       h('span', { class: 'ready-h-note', text: anyAi ? '' : ' — any one of these is enough' })),
-    h('div', { class: 'ready-cards' }, aiCard('claude', accounts, now, root, onDone),
-      aiCard('codex', accounts, now, root, onDone), hostCard('deepseek', accounts, now, root, onDone),
+    h('div', { class: 'ready-cards' }, now.portable ? null : aiCard('claude', accounts, now, root, onDone),
+      now.portable ? null : aiCard('codex', accounts, now, root, onDone), hostCard('deepseek', accounts, now, root, onDone),
       hostCard('openrouter', accounts, now, root, onDone)),
     // Another way still, for those who want none of these (openweight.py).
     onMac ? h('p', { class: 'ready-sub', text: 'Or an open-weight model on this Mac, with Ollama, which needs '
              + 'Claude Code installed but no subscription, and costs nothing: see Other ways to '
              + 'read, in Advanced settings.' }) : null,
-    h('h2', { class: 'ready-h' }, h('span', { class: 'ready-n', text: '2' }), 'Typesetting'),
-    texCard(now, root, onDone),
+    now.portable ? null : h('h2', { class: 'ready-h' }, h('span', { class: 'ready-n', text: '2' }), 'Typesetting'),
+    now.portable ? null : texCard(now, root, onDone),
     guarded ? h('h2', { class: 'ready-h' }, h('span', { class: 'ready-n', text: '3' }), 'Protection') : null,
     guarded ? protectionCard(now, root, onDone) : null,
-    h('h2', { class: 'ready-h' }, h('span', { class: 'ready-n', text: guarded ? '4' : '3' }), 'Reading PDFs'),
+    h('h2', { class: 'ready-h' }, h('span', { class: 'ready-n', text: now.portable ? '2' : guarded ? '4' : '3' }), 'Reading PDFs'),
     card({ title: 'Reading the paper’s text', state: true,
            lines: [now.pdf === 'PDFium' ? 'Built in.' : `Built in, using ${now.pdf}.`],
            root, onDone }),
-    !now.installable ? h('p', { class: 'ready-sub',
+    !now.installable && !now.portable ? h('p', { class: 'ready-sub',
       text: 'Installing from this page works on a Mac, and in Linux under WSL on Windows. Here, '
             + 'install what is missing as the README describes, then press Check again.' }) : null,
     h('div', { class: 'ready-foot' },
@@ -607,7 +608,8 @@ function draw(root, now, onDone) {
                     disabled: busy || null,
                     onclick: async () => paint(root, await state({ fresh: true }), onDone) }),
       h('span', { class: 'ready-foot-note',
-        text: now.ok ? '' : 'You can look around and add papers now; a reading starts once both are ready.' }))));
+        text: now.ok ? '' : now.portable ? 'You can add and view papers before adding a key.'
+          : 'You can look around and add papers now; a reading starts once both are ready.' }))));
 }
 
 const AI_NAMES = { claude: 'Claude', codex: 'ChatGPT', open: 'open-weight models' };
@@ -621,7 +623,7 @@ export function summary(now) {
       : AI_NAMES[a.provider] || a.name);
     const ai = [...new Set((now.ais || []).filter(a => a.signed_in && !a.outdated).map(named))];
     const list = ai.length > 1 ? `${ai.slice(0, -1).join(', ')} and ${ai[ai.length - 1]}` : ai[0];
-    return `Ready: ${list}; ${now.tex.label} for typesetting.`;
+    return now.portable ? `Ready: ${list}.` : `Ready: ${list}; ${now.tex.label} for typesetting.`;
   }
   return (now.blocking || []).join(' ') || 'Something is still missing.';
 }

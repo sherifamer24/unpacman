@@ -16,9 +16,9 @@ with the AI assistant.
 
 **Only want to read papers?** The reader, **unpacman**, installs on a Mac with
 one line and needs none of the steps below: see *Getting it on a Mac* in
-[deslopify/README.md](deslopify/README.md). On Windows it runs inside WSL, on
-this branch, first run on a Windows laptop on 2026-10-19: see
-[WINDOWS.md](WINDOWS.md).
+[deslopify/README.md](deslopify/README.md). The portable Windows build runs
+natively, includes its own Python and requires no installation. See
+[WINDOWS-PORTABLE.md](WINDOWS-PORTABLE.md) for the supported workflows.
 
 ## What you need before you start
 

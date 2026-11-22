@@ -170,6 +170,24 @@ class Lock:
     def alive(self) -> bool:
         if self.pid <= 0:
             return False
+        if os.name == "nt":
+            # On Windows os.kill(pid, 0) terminates the process.
+            import ctypes
+            from ctypes import wintypes
+
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+            kernel.WaitForSingleObject.restype = wintypes.DWORD
+            kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+            handle = kernel.OpenProcess(0x00100000, False, self.pid)  # SYNCHRONIZE
+            if not handle:
+                return ctypes.get_last_error() == 5  # access denied means it exists
+            try:
+                return kernel.WaitForSingleObject(handle, 0) == 258  # WAIT_TIMEOUT
+            finally:
+                kernel.CloseHandle(handle)
         try:
             os.kill(self.pid, 0)
         except ProcessLookupError:

@@ -65,6 +65,10 @@ def here() -> str:
 
 def platform_name() -> str:
     """"mac"; "wsl" — Linux inside Windows; "linux"; or "other"."""
+    from .portable import enabled
+
+    if enabled():
+        return "windows"
     if sys.platform == "darwin":
         return "mac"
     if linux():
@@ -182,6 +186,8 @@ def prepare_environment(env: dict[str, str] | None = None,
     added after whatever PATH already holds, so a Terminal's own order still
     wins; and a UTF-8 language is set if none is, for the programs it runs.
     """
+    if platform_name() == "windows":
+        return
     env = os.environ if env is None else env
     home = home or Path.home()
     parts = [p for p in env.get("PATH", "").split(os.pathsep) if p]
@@ -535,7 +541,7 @@ def open_status(account: Account, exe: str | None) -> SignIn:
         else:
             out.note = (f"{account.label or account.id} has no key yet. Add one in "
                         "Advanced settings, under Open-weight models.")
-    if out.signed_in and not exe:
+    if out.signed_in and not exe and platform_name() != "windows":
         # The model is there, but what runs it is not.
         out.signed_in = False
         out.note = (f"{f'{account.label} reads' if named else 'Open-weight models run'} "
@@ -804,6 +810,7 @@ class Readiness:
     pdf: str
     checked: float
     protection: Protection = field(default_factory=Protection)
+    portable: bool = False
 
     def signed_in(self, provider: str | None = None,
                   account: str | None = None) -> bool:
@@ -814,7 +821,7 @@ class Readiness:
 
     @property
     def ok(self) -> bool:
-        return self.signed_in() and self.tex.ready and self.protection.ok
+        return self.signed_in() and (self.portable or self.tex.ready) and self.protection.ok
 
     def blocking(self, provider: str | None = None, account: str | None = None,
                  *, latex: bool = True) -> list[str]:
@@ -845,7 +852,7 @@ class Readiness:
             # Every reading and search runs in its sandbox, typesetting or not.
             out.append("Readings cannot run in their sandbox on this computer yet: "
                        + (self.protection.said() or self.protection.problem))
-        if not latex:
+        if not latex or self.portable:
             return out
         if not self.tex.found:
             out.append("LaTeX is not installed, so the companion could not be typeset.")
@@ -863,6 +870,7 @@ class Readiness:
                 "tex": self.tex.to_dict(), "pdf": self.pdf, "checked": self.checked,
                 "blocking": self.blocking(), "mac": platform.system() == "Darwin",
                 "protection": self.protection.to_dict(), "platform": where,
+                "portable": self.portable,
                 # Where the page installs what is missing: a Mac, and Linux
                 # (Ubuntu under WSL, first of all).
                 "installable": where in ("mac", "wsl", "linux")}
@@ -907,6 +915,11 @@ class Checker:
 
     def measure(self) -> Readiness:
         prepare_environment(home=self.home)
+        if platform_name() == "windows":
+            from .portable import ENDPOINTS
+
+            ais = [open_status(a, None) for a in self.cfg.accounts.values() if a.id in ENDPOINTS]
+            return Readiness(ais, Tex(), "PDFium", time.time(), portable=True)
         ais: list[SignIn] = []
         exes = {p: _executable(p) for p in ("claude", "codex")}
         for account in self._accounts():

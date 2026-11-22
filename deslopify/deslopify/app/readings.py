@@ -17,6 +17,7 @@ the companion, and must not be said to have.
 from __future__ import annotations
 
 import json
+import shutil
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -143,8 +144,19 @@ def _where(cfg: Config, paper: Paper, run_id: str, *, live: bool = False,
         if live:
             # Still running: the snapshot it works in.
             return Path(cwd) / "progress" / "reading", True
-        if settled:
-            _archive(run_dir, Path(cwd))
+        if settled and run_dir not in _UNARCHIVABLE:
+            if resolved.get("portable_reader") is True:
+                from atelier.access import check_job_tree
+
+                source = run_dir / "workspace"
+                try:
+                    check_job_tree(source)
+                    if (source / "progress" / "reading").is_dir():
+                        shutil.copytree(source / "progress" / "reading", archived)
+                except (OSError, ValueError):
+                    _UNARCHIVABLE.add(run_dir)
+            else:
+                _archive(run_dir, Path(cwd))
         return archived, True
     return paper.reading, False
 

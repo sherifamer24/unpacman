@@ -34,6 +34,9 @@ def check_job_tree(root: Path) -> None:
     while pending:
         path = pending.pop()
         info = path.lstat()
+        attributes = getattr(info, "st_file_attributes", 0)
+        if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise AccessPolicyError(f"Unsafe reparse point in paper working files: {path}", path=path)
         if stat.S_ISDIR(info.st_mode):
             pending.extend(path.iterdir())
         elif not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:

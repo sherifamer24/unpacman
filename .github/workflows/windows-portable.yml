@@ -1,0 +1,40 @@
+name: Windows portable
+
+on:
+  push:
+    branches: [windows-portable]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install the build tool
+        run: python -m pip install uv
+      - name: Test Windows reader workflows
+        run: uv run --locked python -X utf8 -m pytest -q deslopify/tests/test_portable.py
+      - name: Build the portable ZIP
+        run: python tools/build_windows_portable.py
+      - name: Smoke test the extracted copy
+        shell: pwsh
+        run: |
+          Expand-Archive dist/unpacman-windows-portable-x64.zip 'portable smoke'
+          $app = Resolve-Path 'portable smoke/unpacman-windows-portable'
+          Push-Location $app
+          try {
+            & '.\Start unpacman.cmd' --self-check
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unpacman-windows-portable-x64
+          path: dist/unpacman-windows-portable-x64.zip

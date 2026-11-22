@@ -720,6 +720,28 @@ async def call(cfg: Config, agent: Agent, system: str, prompt: str, *,
                timeout: float | None = None,
                web: bool = False) -> AsyncIterator[tuple[str, Any]]:
     """Ask once. Yields ("delta", text) as the answer arrives, then ("answer", Answer)."""
+    from . import portable
+
+    if portable.enabled():
+        parts: list[str] = []
+        try:
+            async for kind, value in portable.chat(
+                    cfg, agent.account, agent.model, portable.EDITOR + "\n" + system, prompt,
+                    effort=agent.effort, timeout=timeout, max_tokens=6000):
+                if kind == "delta":
+                    parts.append(value)
+                    yield "delta", value
+                else:
+                    counts = value["counts"]
+                    cost = value["cost"]
+                    text = "".join(parts)
+                    if not text.strip():
+                        raise ExplainError("The model returned no text.")
+                    yield "answer", Answer(text, cost if cost is not None else
+                                           cfg.prices.cost(agent.model, **counts), counts)
+        except portable.ReaderError as exc:
+            raise ExplainError(str(exc)) from exc
+        return
     account = cfg.account(agent.account)
     if web:
         system = WEB_RESEARCH + "\n" + system

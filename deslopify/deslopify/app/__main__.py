@@ -108,7 +108,8 @@ def _self_check() -> int:
         (tmp / "papers").mkdir()
         trial = replace(cfg, problems_dir=tmp / "papers", runs_dir=tmp / "runs",
                         db_path=tmp / "atelier.db")
-        create_app(trial, method_dir=tmp / "method.local")
+        app = create_app(trial, method_dir=tmp / "method.local")
+        app.state.deslopify.db.close()
     for page in ("index.html", "app.js", "app.css"):
         if not (WEB_DIR / page).is_file():
             print(f"missing {page}", file=sys.stderr)
@@ -144,6 +145,10 @@ def main(argv: list[str] | None = None) -> int:
 
     cfg = load_config()
     root = cfg.root
+
+    if args.make_app and ready.platform_name() == "windows":
+        print("Open Start unpacman.cmd in the extracted portable folder.")
+        return 0
 
     if args.make_app and ready.platform_name() == "wsl":
         # On a Windows computer: a Start-menu shortcut, made from inside WSL.
@@ -205,6 +210,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.check:
+        if ready.platform_name() == "windows":
+            from .openweight import with_accounts
+
+            cfg = with_accounts(cfg)
         checker = ready.Checker(cfg)
         checker.auto_trial = False
         now = checker.get(fresh=True)
@@ -285,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.model or args.effort:
         print(f"  starts on  {args.model or 'the default model'}"
               + (f" ({args.effort})" if args.effort else "") + "\n")
-    if not args.background and ready.platform_name() == "wsl":
+    if not args.background and ready.platform_name() in ("windows", "wsl"):
         # Opened from its Start-menu shortcut, this window is unpacman (wsl.py).
         if sys.stdout.isatty():
             sys.stdout.write("\033]0;unpacman\007")

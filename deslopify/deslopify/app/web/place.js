@@ -5,7 +5,8 @@
 const where = document.documentElement.dataset.platform || 'mac';
 
 export const onMac = where === 'mac';
-export const onWindows = where === 'wsl';
+export const onWindows = where === 'wsl' || where === 'windows';
+export const portable = where === 'windows';
 // A Linux computer, not Linux inside Windows (linux.py).
 export const onLinux = where === 'linux';
 export const here = onMac ? 'this Mac' : 'this computer';

@@ -583,6 +583,8 @@ def _assess_balanced_artifacts(state: LoopState, outcome: PassOutcome,
             encoding="utf-8", errors="replace") != expected:
         outcome.stop = "the balanced pass produced no current companion.md"
         return
+    if state.harness.metadata.get("portable_reader"):
+        return
     tex = state.reading / "companion.tex"
     if not tex.is_file():
         outcome.stop = "the balanced pass produced no valid companion.tex"

@@ -49,10 +49,11 @@ HELD = ".handover"              # the private copy, beside the run's records
 SET_ASIDE = ".handover-old"     # the AI's folder as it stood when given back
 QUARANTINE = "rejected-files"   # as access.quarantine_job_links has it
 
-_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_POSIX = hasattr(os, "O_NOFOLLOW")
+_DIR = (os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC) if _POSIX else None
 # O_NONBLOCK: a pipe put where a file was must not hang the controller on open.
-_FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-_NEW = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+_FILE = (os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC) if _POSIX else None
+_NEW = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC) if _POSIX else None
 _CHUNK = 1 << 20
 
 # How the walk treats an entry: copied with everything under it, a folder on

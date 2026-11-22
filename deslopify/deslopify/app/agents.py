@@ -46,7 +46,9 @@ remember_open({DEEPSEEK: deepseek_models()})
 def searches(provider: str | None, account: str | None) -> bool:
     """Whether this AI can search the web in a reading here: Claude's and
     ChatGPT's can, and of the open-weight hosts DeepSeek's (openweight.SEARCHES)."""
-    return provider != "open" or account in SEARCHES
+    from .portable import enabled
+
+    return not enabled() and (provider != "open" or account in SEARCHES)
 
 EFFORT_NAMES = {"low": "low", "medium": "medium", "high": "high",
                 "xhigh": "extra high", "max": "maximum"}
@@ -198,6 +200,10 @@ def describe(provider: str | None, account: str | None, model: str | None,
 
 def installed(provider: str) -> bool:
     """Whether this machine has the program that provider runs."""
+    from .portable import enabled
+
+    if enabled():
+        return provider == "open"
     from atelier.providers import all_adapters
 
     adapter = all_adapters().get(provider)
