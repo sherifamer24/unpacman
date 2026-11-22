@@ -87,7 +87,7 @@ def installed_server(app: Path, *, mock: bool = False):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     env = os.environ.copy()
-    system = Path(env["SystemRoot"])
+    system = Path(os.environ["SYSTEMROOT"])
     env.update(ATELIER_ROOT=str(app), UNPACMAN_PORTABLE="1",
                PATH=os.pathsep.join((str(system / "System32"), str(system))))
     options = f"--no-browser --port {port}"
