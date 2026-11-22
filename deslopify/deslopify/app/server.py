@@ -2165,6 +2165,14 @@ class _Revalidated(StaticFiles):
     async def get_response(self, path: str, scope: Any) -> Response:
         response = await super().get_response(path, scope)
         response.headers["Cache-Control"] = "no-cache"
+        if isinstance(response, FileResponse):
+            # Windows MIME associations depend on the registry. Browsers require
+            # the correct types for ES modules and for WebAssembly streaming.
+            media_type = {".js": "text/javascript", ".mjs": "text/javascript",
+                          ".wasm": "application/wasm", ".css": "text/css"}.get(
+                              Path(path).suffix.lower())
+            if media_type:
+                response.headers["Content-Type"] = media_type
         if path.endswith(".html"):
             # The page reached as a file is held to the same policy as at "/".
             response.headers.update(PAGE_HEADERS)

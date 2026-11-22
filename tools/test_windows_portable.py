@@ -87,7 +87,9 @@ def installed_server(app: Path, *, mock: bool = False):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     env = os.environ.copy()
-    env.update(ATELIER_ROOT=str(app), UNPACMAN_PORTABLE="1")
+    system = Path(env["SystemRoot"])
+    env.update(ATELIER_ROOT=str(app), UNPACMAN_PORTABLE="1",
+               PATH=os.pathsep.join((str(system / "System32"), str(system))))
     options = f"--no-browser --port {port}"
     if mock:
         command = [str(app / "runtime/python.exe"), "-X", "utf8", "-B",
@@ -165,9 +167,15 @@ def browser_smoke(archive: Path) -> None:
                     panel.locator("#file").set_input_files(dataset)
                 assert added.value.ok, added.value.text()
                 slug = added.value.json()["slug"]
+                for asset, mime in (("pdf.min.mjs", "text/javascript"),
+                                    ("pdf.worker.min.mjs", "text/javascript"),
+                                    ("wasm/openjpeg.wasm", "application/wasm")):
+                    response = panel.request.get(record["url"] + "vendor/pdfjs/" + asset)
+                    assert response.ok and response.headers["content-type"] == mime, (
+                        asset, response.status, response.headers.get("content-type"))
                 panel.get_by_role("link", name="Look at the paper first").click()
-                expect(panel.locator(".pdf-page canvas").first).to_be_visible()
-                expect(panel.locator(".pdf-page .textLayer").first).to_contain_text(TITLE)
+                expect(panel.locator(".pdf-page canvas").first).to_be_visible(timeout=15_000)
+                expect(panel.locator(".pdf-page .textLayer").first).to_contain_text(TITLE, timeout=15_000)
                 print("PASS: Windows launcher, unauthenticated onboarding, PDF upload and PDF.js rendering")
 
             moved = directory / "Relocated copy"
