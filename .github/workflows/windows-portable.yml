@@ -34,6 +34,13 @@ jobs:
           } finally {
             Pop-Location
           }
+      - name: Install Chromium for the packaged browser test
+        run: uv run --locked --with playwright playwright install chromium
+      - name: Test the ZIP through the Windows launcher and browser
+        run: uv run --locked --with playwright python -X utf8 tools/test_windows_portable.py dist/unpacman-windows-portable-x64.zip
+      - name: Check live arXiv search from the portable ZIP
+        continue-on-error: true
+        run: python -X utf8 tools/test_windows_portable.py --live-arxiv dist/unpacman-windows-portable-x64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: unpacman-windows-portable-x64

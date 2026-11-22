@@ -1,0 +1,244 @@
+"""Exercise the extracted package with a real HTTP server and a browser.
+
+The document and streamed model responses are synthetic. Only --live-arxiv
+contacts a public service. No model credentials or charges are needed.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import zipfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+SERVER = Path("var/unpacman-server.json")
+TITLE = "On sums of even integers"
+EXPLANATION = "Both summands are multiples of two."
+
+
+def serve_mock(port: int) -> int:
+    """Run the packaged entry point with only the model HTTP transport mocked."""
+    import httpx
+    from atelier.config import load_config
+    from deslopify.app import openweight, portable
+    from deslopify.app.__main__ import main
+
+    account = openweight.DEEPSEEK
+    key = "sk-" + "0123456789abcdef" * 2
+    openweight.save_key(load_config(), key, account)
+    openweight.Discovery.deepseek_listed = lambda self, fetch=True: []
+
+    guide = f"# Reader’s companion to {TITLE}\n\n## Main results\nThe sum is even.\n"
+    finding = {"id": "F1", "kind": "clarity", "severity": "worth-fixing",
+               "where": "guide:Main results", "quote": "The sum is even.",
+               "problem": "The proof step is missing.", "fix": "Factor out two."}
+    revision = {"guide": guide + "\n## About the proofs\nFactor out two: $2a+2b=2(a+b)$.\n",
+                "dispositions": [{"id": "F1", "disposition": "fixed",
+                                  "where": "guide:About the proofs", "note": "Added the calculation."}]}
+
+    def respond(request):
+        assert str(request.url) == portable.ENDPOINTS[account]
+        assert request.headers["Authorization"] == f"Bearer {key}"
+        body = json.loads(request.content)
+        assert body["stream"] is True and not {"tools", "tool_choice"} & body.keys()
+        system, source = (message["content"] for message in body["messages"])
+        if "Audit the guide" in system:
+            answer = json.dumps({"findings": [finding], "summary": finding["problem"]})
+        elif "Revise the whole companion" in system:
+            answer = json.dumps(revision)
+        elif "<source>" in source:
+            assert "proceeds by induction" in source
+            answer = guide
+        else:
+            answer = EXPLANATION
+        chunks = [{"choices": [{"delta": {"content": answer}, "finish_reason": None}]},
+                  {"choices": [{"delta": {}, "finish_reason": "stop"}],
+                   "usage": {"prompt_tokens": 200, "completion_tokens": 30}}]
+        return httpx.Response(200, content="".join(
+            f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n")
+
+    http_client = httpx.AsyncClient
+    portable.httpx.AsyncClient = lambda **kwargs: http_client(
+        transport=httpx.MockTransport(respond), **kwargs)
+    return main(["--no-browser", "--port", str(port)])
+
+
+def request(record: dict, endpoint: str, body: dict | None = None) -> bytes:
+    req = urllib.request.Request(record["url"].rstrip("/") + endpoint, headers={
+        "X-Unpacman-Token": record["token"], "Content-Type": "application/json",
+    }, data=None if body is None else json.dumps(body).encode())
+    # All URLs are the test's own loopback server.
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=35) as reply:
+        return reply.read()
+
+
+@contextlib.contextmanager
+def installed_server(app: Path, *, mock: bool = False):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    env = os.environ.copy()
+    env.update(ATELIER_ROOT=str(app), UNPACMAN_PORTABLE="1")
+    options = f"--no-browser --port {port}"
+    if mock:
+        command = [str(app / "runtime/python.exe"), "-X", "utf8", "-B",
+                   str(Path(__file__).resolve()), "--mock-server", str(port)]
+    else:
+        command = f'cmd.exe /d /s /c ""Start unpacman.cmd" {options}"'
+    log = app.parent / ("mock-server.log" if mock else "server.log")
+    record = {}
+    process = None
+    try:
+        with log.open("wb") as output:
+            process = subprocess.Popen(command, cwd=app, env=env, stdout=output,
+                                       stderr=subprocess.STDOUT)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                raise RuntimeError(f"The portable launch exited with {process.returncode}")
+            try:
+                current = json.loads((app / SERVER).read_bytes())
+                if current["port"] == port:
+                    hello = json.loads(request(current, "/api/hello"))
+                    assert Path(hello["root"]) == app
+                    record = current
+                    break
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.15)
+        else:
+            raise TimeoutError("The portable app did not start")
+        yield record
+    except BaseException:
+        if log.is_file():
+            line = log.read_text(encoding="utf-8", errors="replace")
+            print(re.sub(r"#auth=[A-Za-z0-9_-]+", "#auth=[test token]", line), file=sys.stderr)
+        raise
+    finally:
+        if record and process is not None and process.poll() is None:
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                request(record, "/api/quit", {"force": True})
+                process.wait(timeout=15)
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def open_app(page, record: dict) -> None:
+    page.goto(record["url"] + "#auth=" + record["token"])
+
+
+def browser_smoke(archive: Path) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    sys.path.insert(0, str(REPO / "deslopify/tests"))
+    from test_app import paper_pdf
+
+    with tempfile.TemporaryDirectory(prefix="unpacman portable - ") as temporary:
+        directory = Path(temporary).resolve()
+        with zipfile.ZipFile(archive) as unpacman:
+            unpacman.extractall(directory)
+        app = directory / "unpacman-windows-portable"
+        dataset = {"name": "test paper.pdf", "mimeType": "application/pdf", "buffer": paper_pdf()}
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            panel = browser.new_page()
+            panel.set_default_timeout(20_000)
+            errors = []
+            panel.on("pageerror", lambda error: errors.append(str(error)))
+
+            with installed_server(app) as record:
+                open_app(panel, record)
+                expect(panel.get_by_role("heading", name="Getting ready")).to_be_visible()
+                panel.get_by_role("button", name="Look around first").click()
+                with panel.expect_response(lambda r: r.url.endswith("/api/papers")
+                                           and r.request.method == "POST") as added:
+                    panel.locator("#file").set_input_files(dataset)
+                assert added.value.ok, added.value.text()
+                slug = added.value.json()["slug"]
+                panel.get_by_role("link", name="Look at the paper first").click()
+                expect(panel.locator(".pdf-page canvas").first).to_be_visible()
+                expect(panel.locator(".pdf-page .textLayer").first).to_contain_text(TITLE)
+                print("PASS: Windows launcher, unauthenticated onboarding, PDF upload and PDF.js rendering")
+
+            moved = directory / "Relocated copy"
+            app.rename(moved)
+            with installed_server(moved, mock=True) as record:
+                open_app(panel, record)
+                with panel.expect_response(lambda r: r.url.endswith("/api/papers")
+                                           and r.request.method == "POST") as added:
+                    panel.locator("#file").set_input_files(dataset)
+                assert added.value.json()["existing"], added.value.text()
+                panel.locator('label[data-level="expert"]').click()
+                with panel.expect_response(lambda r: r.url.endswith(f"/api/papers/{slug}/read")
+                                           and r.request.method == "POST") as started:
+                    panel.locator("#start-reading").click()
+                assert started.value.ok, started.value.text()
+                run_id = started.value.json()["run_id"]
+                export = panel.get_by_role("link", name="Download companion as Markdown")
+                expect(export).to_be_visible(timeout=30_000)
+                with panel.expect_download() as download:
+                    export.click()
+                assert "Factor out two" in download.value.path().read_text(encoding="utf-8")
+                result = json.loads((moved / "runs" / run_id / "result.json").read_bytes())
+                assert result["state"] == "done", result
+                answer = request(record, f"/api/papers/{slug}/explain", {
+                    "text": "The sum is even.", "where": {"kind": "paper", "page": 1},
+                })
+                assert EXPLANATION in answer.decode(), answer
+                print("PASS: Relocation, preserved library, three-stage reading, Markdown download, explanation")
+
+            with installed_server(moved) as record:
+                companion = request(record, f"/api/papers/{slug}/companion?run={run_id}")
+                assert b"Factor out two" in companion and b"companion.md" in companion
+                print("PASS: Companion persisted across a clean Windows launcher restart")
+            assert not errors, errors
+            browser.close()
+
+
+def live_arxiv(archive: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="unpacman arxiv - ") as temporary:
+        with zipfile.ZipFile(archive) as unpacman:
+            unpacman.extractall(temporary)
+        app = Path(temporary).resolve() / "unpacman-windows-portable"
+        with installed_server(app) as record:
+            query = "robust control"
+            slug = json.loads(request(record, "/api/searches", {"query": query}))["slug"]
+            run = json.loads(request(record, f"/api/papers/{slug}/read", {"level": "search"}))
+            run_id = run["run_id"]
+            result_path = app / "runs" / run_id / "result.json"
+            deadline = time.monotonic() + 45
+            result = None
+            while time.monotonic() < deadline:
+                try:
+                    result = json.loads(result_path.read_bytes())
+                    break
+                except (OSError, ValueError):
+                    time.sleep(0.2)
+            assert result and result["state"] == "done", result
+            data = json.loads(request(record, f"/api/papers/{slug}/companion?run={run_id}"))
+            results = data["results"]
+            assert results and all(item["pdf"].startswith("https://arxiv.org/pdf/") for item in results)
+            print(f"PASS: Live arXiv search returned {len(results)} papers on Windows without a model API key")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path, nargs="?")
+    parser.add_argument("--live-arxiv", action="store_true")
+    parser.add_argument("--mock-server", type=int, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.mock_server:
+        sys.exit(serve_mock(args.mock_server))
+    if args.archive is None:
+        parser.error("Provide the Windows portable ZIP.")
+    (live_arxiv if args.live_arxiv else browser_smoke)(args.archive)
