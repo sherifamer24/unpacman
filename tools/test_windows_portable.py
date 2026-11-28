@@ -82,6 +82,29 @@ def request(record: dict, endpoint: str, body: dict | None = None) -> bytes:
         return reply.read()
 
 
+def quit_and_wait(record: dict) -> None:
+    # The server clears its record just before interpreter shutdown. Get a
+    # process handle before quitting so Windows releases the folder before move.
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel.OpenProcess(0x00100000, False, record["pid"])  # SYNCHRONIZE
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        request(record, "/api/quit", {"force": True})
+        if kernel.WaitForSingleObject(handle, 15_000) != 0:
+            raise TimeoutError("Unpacman did not exit after Quit")
+    finally:
+        kernel.CloseHandle(handle)
+
+
 @contextlib.contextmanager
 def installed_server(app: Path, *, mock: bool = False):
     with socket.socket() as sock:
@@ -146,10 +169,7 @@ def installed_server(app: Path, *, mock: bool = False):
         raise
     finally:
         if record:
-            request(record, "/api/quit", {"force": True})
-            deadline = time.monotonic() + 15
-            while (app / SERVER).exists() and time.monotonic() < deadline:
-                time.sleep(0.1)
+            quit_and_wait(record)
             if process is not None and mock:
                 process.wait(timeout=10)
         if process is not None and process.poll() is None:
