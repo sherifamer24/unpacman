@@ -61,7 +61,7 @@ def enabled() -> bool:
 def reading_method(harness: Harness) -> Harness:
     if not enabled():
         return harness
-    return replace(harness, providers=["open"], contract="markdown",
+    return replace(harness, providers=["open", "codex"], contract="markdown",
                    metadata=harness.metadata | {"portable_reader": True,
                                                 "include_proof_map": False})
 
@@ -70,6 +70,13 @@ async def chat(cfg: Config, account_id: str, model: str, system: str, prompt: st
                *, effort: str, timeout: float | None, max_tokens: int = MAX_OUTPUT
                ) -> AsyncIterator[tuple[str, str | dict]]:
     account = cfg.account(account_id)
+    if account and account.provider == "codex":
+        from .portable_codex import complete
+
+        text, counts = await complete(cfg, model, system, prompt, effort=effort, timeout=timeout)
+        yield "delta", text
+        yield "usage", {"counts": counts, "cost": None}
+        return
     key = resolve_secret(account.key_ref) if account and account.key_ref else None
     if not key or account_id not in ENDPOINTS:
         raise ReaderError("Add an OpenRouter or DeepSeek API key in Getting ready.")

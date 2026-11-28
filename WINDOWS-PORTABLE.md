@@ -12,16 +12,21 @@ papers in `papers/`, run history in `runs/`, and local application state in
 `var/`. If you save an API key, it is stored in `var/keys/`. Keep that folder
 private and remove saved keys before sharing an existing copy.
 
-Open **Getting ready** to add a DeepSeek or OpenRouter API key. The provider
-receives the extracted text and any reading preferences needed for the request.
-Provider fees and API account limits apply. With a supported API key, you can
+Open **Getting ready** and click **Sign in with ChatGPT** to use Codex
+through a ChatGPT plan. The first sign-in downloads the official Windows
+Codex CLI (about 218 MB), then opens OpenAI's sign-in page. No API key or
+terminal is needed for Codex. Its usage limits come from your ChatGPT plan.
+Use **Sign out of ChatGPT** before sharing a copy of the folder.
+
+DeepSeek and OpenRouter are also available with their own API keys. The
+selected service receives extracted paper text and relevant preferences. You can
 generate Expert and Non-expert companions for individual papers and collections
 and ask questions about selected passages. Companion text uses Markdown and
 renders mathematics in the browser. Literature search uses the public arXiv
 catalogue. Image-only scans need a searchable text layer for AI reading.
 
-ChatGPT and Claude subscriptions through their command-line apps, model web
-research, proof-map generation, LaTeX/PDF companion exports and in-app updates
+Claude subscription sign-in, model web research, proof-map generation,
+LaTeX/PDF companion exports and in-app updates
 are available only through the corresponding upstream edition. The portable
 reader makes tool-free API calls. No commands or LaTeX supplied by a model run
 on the computer.

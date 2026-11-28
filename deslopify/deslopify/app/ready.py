@@ -916,9 +916,16 @@ class Checker:
     def measure(self) -> Readiness:
         prepare_environment(home=self.home)
         if platform_name() == "windows":
+            from . import portable_codex
             from .portable import ENDPOINTS
 
-            ais = [open_status(a, None) for a in self.cfg.accounts.values() if a.id in ENDPOINTS]
+            installed = portable_codex.executable(self.cfg).is_file()
+            logged_in = portable_codex.signed_in(self.cfg)
+            ais = [SignIn(account=portable_codex.ACCOUNT, provider="codex",
+                          installed=installed, signed_in=logged_in,
+                          plan="ChatGPT" if logged_in else "",
+                          version=portable_codex.VERSION if installed else "")]
+            ais.extend(open_status(a, None) for a in self.cfg.accounts.values() if a.id in ENDPOINTS)
             return Readiness(ais, Tex(), "PDFium", time.time(), portable=True)
         ais: list[SignIn] = []
         exes = {p: _executable(p) for p in ("claude", "codex")}
@@ -998,12 +1005,18 @@ class Checker:
         """Start installing or signing in; the job already running, if there is one."""
         if (current := self.running(kind)):
             return current
+        if kind in ("signin-codex", "signout-codex") and platform_name() == "windows":
+            if self.running("signin-codex") or self.running("signout-codex"):
+                raise Busy("Wait for the current ChatGPT sign-in change to finish.")
+            if self.in_use("codex"):
+                raise Busy("Finish or stop the current Codex reading before changing its sign-in.")
         work = {
             "install-claude": ("Installing Claude Code", self._install_claude),
             "install-codex": ("Installing Codex (ChatGPT)", self._install_codex),
             "install-latex": ("Installing LaTeX", self._install_latex),
             "signin-claude": ("Signing in to Claude", self._signin_claude),
             "signin-codex": ("Signing in to ChatGPT", self._signin_codex),
+            "signout-codex": ("Signing out of ChatGPT", self._signout_portable_codex),
             "switch-claude": ("Signing in to Claude with another account, for unpacman only",
                               lambda job: self._switch(job, "claude")),
             "switch-codex": ("Signing in to ChatGPT with another account, for unpacman only",
@@ -1162,7 +1175,37 @@ class Checker:
         await self._signin(job, "claude")
 
     async def _signin_codex(self, job: Job) -> None:
-        await self._signin(job, "codex")
+        if platform_name() != "windows":
+            await self._signin(job, "codex")
+            return
+        from . import portable_codex
+        from .portable import ReaderError
+
+        if not portable_codex.executable(self.cfg).is_file():
+            job.say("Downloading the Windows Codex CLI from OpenAI. This is a one-time download.")
+            try:
+                await asyncio.to_thread(portable_codex.install, self.cfg)
+            except ReaderError as exc:
+                raise JobFailed(str(exc)) from exc
+        job.say("Complete the official ChatGPT sign-in page in your browser, then return here.")
+        code = await job.run(portable_codex.auth_command(self.cfg, "login"),
+                             env=portable_codex.environment(self.cfg),
+                             timeout=SIGN_IN_TIMEOUT, url=_CODEX_PAGE)
+        if code != 0 or not portable_codex.signed_in(self.cfg):
+            raise JobFailed("ChatGPT sign-in did not finish. Close any other Codex sign-in window and try again.")
+        job.say("Signed in to ChatGPT. Codex reads with your plan.")
+
+    async def _signout_portable_codex(self, job: Job) -> None:
+        if platform_name() != "windows":
+            raise JobFailed("This sign-out action is for portable Windows.")
+        from . import portable_codex
+
+        if portable_codex.executable(self.cfg).is_file():
+            code = await job.run(portable_codex.auth_command(self.cfg, "logout"),
+                                 env=portable_codex.environment(self.cfg), timeout=20)
+            if code != 0:
+                raise JobFailed("Codex could not sign out. Try again.")
+        job.say("Signed out of ChatGPT in unpacman.")
 
     async def _signin(self, job: Job, provider: str) -> None:
         """Sign in the account readings on this AI use: the Mac's Claude Code
@@ -1361,7 +1404,8 @@ class Job:
             *argv, env=env,
             stdin=asyncio.subprocess.PIPE if stdin else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-            start_new_session=True)
+            start_new_session=sys.platform != "win32",
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
 
         async def read() -> None:
             assert self.proc and self.proc.stdout
@@ -1396,6 +1440,11 @@ class Job:
     async def kill(self) -> None:
         proc = self.proc
         if proc is None or proc.returncode is not None:
+            return
+        if sys.platform == "win32":
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            await proc.wait()
             return
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, 15)

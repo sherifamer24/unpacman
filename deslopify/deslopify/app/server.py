@@ -612,6 +612,9 @@ def create_app(cfg: Config | None = None, *, model: str | None = None,
     cfg = replace(cfg, accounts={key: account for key, account in cfg.accounts.items()
                                  if not portable.enabled() or key in portable.ENDPOINTS})
     if portable.enabled():
+        from . import portable_codex
+
+        cfg.accounts[portable_codex.ACCOUNT] = portable_codex.account(cfg)
         cfg.accounts["arxiv"] = Account(id="arxiv", provider="open", auth="local",
                                         label="arXiv", max_concurrent=1)
     # Kept beside atelier.local.toml, and like it never committed.
@@ -1259,8 +1262,8 @@ def create_app(cfg: Config | None = None, *, model: str | None = None,
         """Install Claude Code, Codex or LaTeX, or sign in to one of the AIs."""
         st = state_of(request)
         assert st.ready is not None
-        if portable.enabled():
-            raise HTTPException(400, "Configure a model API key in Getting ready.")
+        if portable.enabled() and kind not in ("signin-codex", "signout-codex"):
+            raise HTTPException(400, "Use Getting ready to sign in to ChatGPT or add a model API key.")
         if kind.startswith("install-") and ready.platform_name() not in ("mac", "wsl", "linux"):
             raise HTTPException(400, "Installing from this page is for a Mac, or Linux (under "
                                      "WSL, on Windows). Install it as the README describes, "
@@ -2705,6 +2708,13 @@ def _offers(st: AppState, harness: Harness) -> tuple[list[agents.Offer], agents.
         found = {host: models for host, models in found.items() if host in openweight.SEARCHES}
     offers = agents.offered(st.cfg, harness, extra=st.model, open_models=found,
                             catalog=st.catalog.snapshot() if st.catalog is not None else None)
+    if portable.enabled():
+        from . import portable_codex
+
+        if portable_codex.signed_in(st.cfg):
+            offers.insert(0, agents.Offer(portable_codex.ACCOUNT, "codex", "ChatGPT",
+                                         (portable_codex.MODEL,), ("low", "medium", "high"),
+                                         portable_codex.MODEL))
     return offers, agents.default_agent(st.cfg, harness, offers,
                                         model=st.model, effort=st.effort)
 

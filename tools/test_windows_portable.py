@@ -207,6 +207,7 @@ def browser_smoke(archive: Path) -> None:
             with installed_server(app) as record:
                 open_app(panel, record)
                 expect(panel.get_by_role("heading", name="Getting ready")).to_be_visible()
+                expect(panel.get_by_role("button", name="Sign in with ChatGPT")).to_be_visible()
                 panel.get_by_role("button", name="Look around first").click()
                 with panel.expect_response(lambda r: r.url.endswith("/api/papers")
                                            and r.request.method == "POST") as added:
@@ -285,14 +286,74 @@ def live_arxiv(archive: Path) -> None:
             print(f"PASS: Live arXiv search returned {len(results)} papers on Windows without a model API key")
 
 
+
+def check_native_codex(archive: Path) -> None:
+    """Download the real Windows CLI and exercise the official OAuth entry point."""
+    from urllib.parse import urlsplit
+
+    with tempfile.TemporaryDirectory(prefix="unpacman codex - ") as temporary:
+        with zipfile.ZipFile(archive) as package:
+            package.extractall(temporary)
+        app = Path(temporary).resolve() / "unpacman-windows-portable"
+        with installed_server(app) as record:
+            job = json.loads(request(record, "/api/ready/signin-codex", {}))
+            path = f'/api/ready/job/{job["id"]}'
+            try:
+                deadline = time.monotonic() + 180
+                while time.monotonic() < deadline:
+                    job = json.loads(request(record, path))
+                    if job["url"]:
+                        url = urlsplit(job["url"])
+                        assert url.scheme == "https" and url.hostname == "auth.openai.com"
+                        break
+                    if job["state"] != "running":
+                        detail = job["error"] or job["step"]
+                        raise RuntimeError(f"The official Codex CLI could not start login: {detail}")
+                    time.sleep(1)
+                else:
+                    raise TimeoutError("The official Codex sign-in page did not open")
+            finally:
+                request(record, path + "/cancel", {})
+            print("PASS: Official Windows Codex download and ChatGPT OAuth sign-in link")
+        python = str(app / "runtime/python.exe")
+        probe = subprocess.run([python, "-X", "utf8", str(Path(__file__).resolve()),
+                                "--probe-codex-config"], cwd=app, capture_output=True,
+                               text=True, encoding="utf-8", timeout=45)
+        if probe.returncode:
+            raise RuntimeError(probe.stderr or probe.stdout)
+        print("PASS: The official Windows CLI accepted the reader's tool configuration")
+
+
+def probe_codex_config() -> None:
+    from atelier.config import load_config
+    from deslopify.app import portable_codex
+
+    cfg = load_config()
+    executable = str(portable_codex.executable(cfg))
+    result = subprocess.run(
+        [executable, "--strict-config", "--ignore-user-config",
+         *portable_codex._settings(portable_codex.READER_CONFIG), "features", "list"],
+        env=portable_codex.environment(cfg), capture_output=True, text=True,
+        encoding="utf-8", timeout=20)
+    if result.returncode:
+        raise RuntimeError(result.stderr[:2000])
+    assert any(row.split()[0] == "shell_tool" and row.split()[-1] == "false"
+               for row in result.stdout.splitlines() if row.strip()), result.stdout[:1500]
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, nargs="?")
     parser.add_argument("--live-arxiv", action="store_true")
+    parser.add_argument("--check-native-codex", action="store_true")
+    parser.add_argument("--probe-codex-config", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--mock-server", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--browser-probe", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--browser-url", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.probe_codex_config:
+        probe_codex_config()
+        sys.exit(0)
     if args.browser_probe:
         args.browser_probe.write_text(args.browser_url, encoding="utf-8")
         sys.exit(0)
@@ -300,4 +361,6 @@ if __name__ == "__main__":
         sys.exit(serve_mock(args.mock_server))
     if args.archive is None:
         parser.error("Provide the Windows portable ZIP.")
-    (live_arxiv if args.live_arxiv else browser_smoke)(args.archive)
+    test = (live_arxiv if args.live_arxiv else
+            check_native_codex if args.check_native_codex else browser_smoke)
+    test(args.archive)

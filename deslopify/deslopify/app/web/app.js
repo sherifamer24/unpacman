@@ -1220,7 +1220,7 @@ async function agentPanel(box, onChange, opts = {}) {
   }
   if (!groups.length || !menu.default) {
     mount(box, h('div', { class: 'agent-warn' },
-      portable ? 'Add a model API key in ' : 'No AI is installed to read with here. ',
+      portable ? 'Sign in with ChatGPT or add an API key in ' : 'No AI is installed to read with here. ',
       h('a', { href: '#/ready', text: 'Getting ready' }), portable ? '.' : ' installs one.'));
     onChange({ pick: null, valid: false, none: true });
     return;

@@ -153,6 +153,8 @@ def model_name(model: str) -> str:
 def full_name(provider: str, model: str) -> str:
     """The name a reader would use: `Claude Opus 5`, `GPT-5.6 Terra`,
     `DeepSeek V4 Pro`."""
+    if provider == "codex" and model == "codex-default":
+        return "Codex (ChatGPT subscription)"
     if provider == "open":
         # unpacman's long-window copy of a local model is that model.
         model = model.removeprefix("unpacman/")

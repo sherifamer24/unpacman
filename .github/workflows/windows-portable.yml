@@ -38,6 +38,8 @@ jobs:
         run: uv run --locked --with playwright playwright install chromium
       - name: Test the ZIP through the Windows launcher and browser
         run: uv run --locked --with playwright python -X utf8 tools/test_windows_portable.py dist/unpacman-windows-portable-x64.zip
+      - name: Check the official Windows Codex CLI and ChatGPT sign-in
+        run: python -X utf8 tools/test_windows_portable.py --check-native-codex dist/unpacman-windows-portable-x64.zip
       - name: Check live arXiv search from the portable ZIP
         continue-on-error: true
         run: python -X utf8 tools/test_windows_portable.py --live-arxiv dist/unpacman-windows-portable-x64.zip

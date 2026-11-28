@@ -217,7 +217,9 @@ export function accountLines(now, { onLeave = () => {} } = {}) {
     const said = a.signed_in
       ? [`${name}: ${a.who || 'signed in'}`, a.plan ? ` · ${a.plan}` : '', a.own ? ', for unpacman only' : ''].join('')
       : `${name}: not signed in`;
-    const act = a.signed_in
+    const act = now.portable
+      ? h('a', { class: 'linkish', href: '#/ready', text: 'Manage sign-in', onclick: () => onLeave() })
+      : a.signed_in
       ? h('button', { class: 'linkish', type: 'button', text: 'Change account',
                       onclick: () => changeAccount(provider, { onLeave }) })
       : h('a', { class: 'linkish', href: '#/ready', text: 'Sign in', onclick: () => onLeave() });
@@ -324,6 +326,24 @@ function aiCard(provider, accounts, now, root, onDone) {
   const usable = (x) => x.signed_in && !x.outdated;
   const other = accounts.some(x => x.provider !== provider && usable(x));
   return card({ title: name, state: usable(a), optional: other, lines, actions, job, root, onDone });
+}
+
+function portableCodexCard(accounts, root, onDone) {
+  const a = shownAccount(accounts, 'codex');
+  const signedIn = !!a?.signed_in;
+  const show = ['signin-codex', 'signout-codex'].map(kind => jobsShown.get(kind)).filter(Boolean);
+  const job = show.find(j => j.state === 'running') || show.at(-1);
+  const kind = signedIn ? 'signout-codex' : 'signin-codex';
+  const text = signedIn ? 'Sign out of ChatGPT' : 'Sign in with ChatGPT';
+  const other = accounts.some(x => x.provider !== 'codex' && x.signed_in);
+  return card({
+    title: 'ChatGPT (Codex)', state: signedIn, optional: other, job, root, onDone,
+    lines: [signedIn ? 'Signed in. Unpacman uses Codex through your ChatGPT plan.'
+      : a?.installed ? 'Use your ChatGPT plan for companions and explanations.'
+        : 'Uses your ChatGPT plan. The first sign-in downloads the Windows Codex CLI from OpenAI (about 218 MB).'],
+    actions: [h('button', { class: signedIn ? 'linkish' : 'primary', type: 'button',
+                            text, onclick: () => begin(kind, root, onDone) })],
+  });
 }
 
 // The services read with by a key of one's own (openweight.py), each the way
@@ -566,7 +586,7 @@ function draw(root, now, onDone) {
   const guarded = !!now.protection?.needed;
   const head = now.ok
     ? 'Everything a reading needs is in place.'
-    : now.portable ? 'Add a DeepSeek or OpenRouter API key to generate companions and explanations.'
+    : now.portable ? 'Sign in with ChatGPT or add a DeepSeek or OpenRouter API key to read with AI.'
     : guarded
       ? 'Before the first reading, unpacman needs three things on this computer: an AI to read '
         + 'with, LaTeX to typeset what it writes, and a sandbox to read in. Each takes one click '
@@ -581,7 +601,8 @@ function draw(root, now, onDone) {
     h('h2', { class: 'ready-h' }, h('span', { class: 'ready-n', text: '1' }), 'An AI to read with',
       h('span', { class: 'ready-h-note', text: anyAi ? '' : ' — any one of these is enough' })),
     h('div', { class: 'ready-cards' }, now.portable ? null : aiCard('claude', accounts, now, root, onDone),
-      now.portable ? null : aiCard('codex', accounts, now, root, onDone), hostCard('deepseek', accounts, now, root, onDone),
+      now.portable ? portableCodexCard(accounts, root, onDone) : aiCard('codex', accounts, now, root, onDone),
+      hostCard('deepseek', accounts, now, root, onDone),
       hostCard('openrouter', accounts, now, root, onDone)),
     // Another way still, for those who want none of these (openweight.py).
     onMac ? h('p', { class: 'ready-sub', text: 'Or an open-weight model on this Mac, with Ollama, which needs '
@@ -608,7 +629,7 @@ function draw(root, now, onDone) {
                     disabled: busy || null,
                     onclick: async () => paint(root, await state({ fresh: true }), onDone) }),
       h('span', { class: 'ready-foot-note',
-        text: now.ok ? '' : now.portable ? 'You can add and view papers before adding a key.'
+        text: now.ok ? '' : now.portable ? 'You can add and view papers before signing in.'
           : 'You can look around and add papers now; a reading starts once both are ready.' }))));
 }
 

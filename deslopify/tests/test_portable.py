@@ -110,3 +110,84 @@ def test_arxiv_search_can_run_without_an_api_key(native, monkeypatch):
     assert result["state"] == "done", result
     data = client.get(f"/api/papers/{slug}/companion?run={run_id}").json()
     assert data["results"][0]["pdf"] == "https://arxiv.org/pdf/2301.12345v1"
+
+
+def test_portable_codex_sign_in_and_reading(native, monkeypatch):
+    from deslopify.app import portable_codex, ready
+
+    client, state = native
+    assert "codex" not in [g["account"] for g in client.get("/api/agents").json()["groups"]]
+
+    def install(cfg):
+        target = portable_codex.executable(cfg)
+        target.parent.mkdir(parents=True)
+        target.touch()
+        return target
+
+    async def run_signin(job, argv, *, env, **_):
+        assert argv[-1] == "login"
+        assert 'forced_login_method="chatgpt"' in argv
+        assert "OPENAI_API_KEY" not in env
+        from pathlib import Path
+
+        path = Path(env["CODEX_HOME"]) / "auth.json"
+        path.write_text('{"auth_mode":"chatgpt","tokens":{"access_token":"synthetic"}}',
+                        encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(portable_codex, "install", install)
+    monkeypatch.setattr(ready.Job, "run", run_signin)
+    monkeypatch.setenv("OPENAI_API_KEY", "never-inherit-this")
+    job = client.post("/api/ready/signin-codex")
+    assert job.status_code == 200, job.text
+    job_url = f'/api/ready/job/{job.json()["id"]}'
+    deadline = time.monotonic() + 5
+    auth = client.get(job_url).json()
+    while auth["state"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.02)
+        auth = client.get(job_url).json()
+    assert auth["state"] == "done", auth
+    menu = client.get("/api/agents").json()
+    assert menu["default"]["account"] == "codex"
+    model = menu["default"]["model"]
+    assert model == "codex-default"
+    args = portable_codex.reader_command(state.cfg, model=model, effort="high")
+    assert "--model" not in args and "--ephemeral" in args
+    assert "read-only" in args and "features.shell_tool=false" in args
+
+    import sys
+
+    fake_cli = """
+import json, sys
+text = sys.stdin.read()
+if 'You are an independent mathematical reader.' not in text:
+    sys.exit(1)
+if 'Audit the guide' in text:
+    result = '{"summary":"Good","findings":[]}'
+elif '<source>' in text:
+    assert 'proceeds by induction' in text
+    result = '# Reader’s companion\\n\\n## Main results\\nA sum of two even integers is even.'
+else:
+    result = 'Both terms are multiples of two.'
+print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": result}}))
+print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 320, "output_tokens": 25}}))
+"""
+    monkeypatch.setattr(portable_codex, "reader_command",
+                        lambda *a, **kw: [sys.executable, "-X", "utf8", "-c", fake_cli])
+    slug = upload(client, paper_pdf()).json()["slug"]
+    started = client.post(f"/api/papers/{slug}/read", json={"level": "expert"})
+    assert started.status_code == 200, started.text
+    run_id = started.json()["run_id"]
+    assert settled(state, run_id)["state"] == "done"
+    summary = client.get(f"/api/papers/{slug}/companion?run={run_id}").json()
+    assert any("even integers is even" in part["html"] for part in summary["sections"])
+    answer = client.post(f"/api/papers/{slug}/explain", json={
+        "text": "Why is the sum even?", "where": {"kind": "paper", "page": 1}})
+    assert answer.status_code == 200 and "Both terms are multiples of two." in answer.text
+
+
+def test_portable_codex_rejects_non_text_event():
+    from deslopify.app.portable_codex import parse_output
+
+    with pytest.raises(portable.ReaderError, match="attempted to use a tool"):
+        parse_output(b'{"type":"item.started","item":{"type":"command_execution"}}')
