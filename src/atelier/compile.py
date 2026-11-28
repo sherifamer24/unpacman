@@ -1070,8 +1070,13 @@ def pass_budgets(harness: Harness, budget_usd: float | None,
 
 def priced_passes(cfg: Config, harness: Harness, agents: dict[str, Any]) -> list[bool]:
     """Whether each pass of `pass_sequence(harness)` runs on a priced model."""
-    return [cfg.prices.lookup((agents.get(role) or {}).get("model") or "") is not None
-            for role, _, _ in pass_sequence(harness)]
+    return [_priced_agent(cfg, harness, agents.get(role) or {}) for role, _, _ in pass_sequence(harness)]
+
+
+def _priced_agent(cfg: Config, harness: Harness, agent: dict[str, Any]) -> bool:
+    if harness.metadata.get("portable_reader") and agent.get("account") == "codex":
+        return False
+    return cfg.prices.lookup(agent.get("model") or "") is not None
 
 
 def _compile_pass(cfg: Config, *, problem: Problem, harness: Harness, spec: RunSpec,
@@ -1552,7 +1557,7 @@ def plan_run(cfg: Config, problem: Problem, harness: Harness, spec: RunSpec,
     # that happen silently. With several AIs the cap still binds on the passes
     # that are priced — the expensive ones, usually — and the unpriced ones are
     # held to time like every pass; only when none is priced is it dropped.
-    priced = [cfg.prices.lookup(a["model"]) is not None for a in agents.values()]
+    priced = [_priced_agent(cfg, harness, a) for a in agents.values()]
     if not any(priced):
         # The dollar cap is dropped rather than displayed: it can never trigger,
         # and a limit that looks real but cannot fire is worse than none.

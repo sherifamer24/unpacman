@@ -431,7 +431,7 @@ class RunHandle:
         limit = portable.MAX_OUTPUT
         if self.plan.budget_tokens_out:
             limit = min(limit, self.plan.budget_tokens_out - self.totals.tok_out)
-        price = self.cfg.prices.lookup(stage.model)
+        price = None if stage.account == "codex" else self.cfg.prices.lookup(stage.model)
         if self.plan.budget_usd and price:
             remaining = self.plan.budget_usd - self.totals.cost_computed
             # Allow for uncached input at up to a token per UTF-8 byte.
@@ -661,6 +661,9 @@ class RunHandle:
             "cache_write_5m": self.totals.cache_write_5m - base.cache_write_5m,
             "cache_write_1h": self.totals.cache_write_1h - base.cache_write_1h,
         }
+        if self.plan.harness.metadata.get("portable_reader") and self._pass_account() == "codex":
+            self.totals.priced = False
+            return
         recomputed = self.cfg.prices.cost(planned, **share)
         if recomputed is None and model != planned:
             recomputed = self.cfg.prices.cost(model, **share)

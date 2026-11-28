@@ -1393,6 +1393,9 @@ async function agentPanel(box, onChange, opts = {}) {
     if (user) settings.set({ reading: pick }, 'choice');
     const blocked = blockerOf(g);
     mount(modelNote,
+      g.chatgpt_plan ? h('div', { class: 'launch-note' }, 'Using ChatGPT plan · ',
+        h('a', { href: 'https://chatgpt.com/#settings/Usage', target: '_blank',
+                rel: 'noopener', text: 'Manage usage' })) : null,
       // Unable to read here — too old for a reading's protections, or installed
       // without a part it needs (ready.py codex_trouble): said so, and where to mend it.
       g.outdated ? h('div', { class: 'agent-warn' },

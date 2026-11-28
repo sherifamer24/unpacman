@@ -97,9 +97,9 @@ function startPolling(root, onDone) {
   }, 1000);
 }
 
-async function begin(kind, root, onDone) {
+async function begin(kind, root, onDone, body) {
   try {
-    const job = await api('POST', `/api/ready/${kind}`);
+    const job = await api('POST', `/api/ready/${kind}`, body);
     jobsShown.set(kind, job);
   } catch (err) {
     toast(err.message, 'err');
@@ -328,21 +328,30 @@ function aiCard(provider, accounts, now, root, onDone) {
   return card({ title: name, state: usable(a), optional: other, lines, actions, job, root, onDone });
 }
 
-function portableCodexCard(accounts, root, onDone) {
+function portableChatGPTCard(accounts, profiles, root, onDone) {
   const a = shownAccount(accounts, 'codex');
   const signedIn = !!a?.signed_in;
   const show = ['signin-codex', 'signout-codex'].map(kind => jobsShown.get(kind)).filter(Boolean);
   const job = show.find(j => j.state === 'running') || show.at(-1);
   const kind = signedIn ? 'signout-codex' : 'signin-codex';
-  const text = signedIn ? 'Sign out of ChatGPT' : 'Sign in with ChatGPT';
+  const text = signedIn ? 'Sign out of ChatGPT' : 'Continue with ChatGPT';
   const other = accounts.some(x => x.provider !== 'codex' && x.signed_in);
   return card({
-    title: 'ChatGPT (Codex)', state: signedIn, optional: other, job, root, onDone,
-    lines: [signedIn ? 'Signed in. Unpacman uses Codex through your ChatGPT plan.'
-      : a?.installed ? 'Use your ChatGPT plan for companions and explanations.'
-        : 'Uses your ChatGPT plan. The first sign-in downloads the Windows Codex CLI from OpenAI (about 218 MB).'],
+    title: 'ChatGPT plan', state: signedIn, optional: other, job, root, onDone,
+    lines: [signedIn ? `Connected${a.who ? ` as ${a.who}` : ''}. Unpacman uses your ChatGPT plan.`
+      : 'Use your ChatGPT plan for companions and explanations.'],
     actions: [h('button', { class: signedIn ? 'linkish' : 'primary', type: 'button',
-                            text, onclick: () => begin(kind, root, onDone) })],
+                            text, onclick: () => begin(kind, root, onDone) }),
+      signedIn ? h('a', { class: 'linkish', href: 'https://chatgpt.com/#settings/Usage',
+        target: '_blank', rel: 'noopener', text: 'Manage usage' }) : null,
+      ...(profiles || []).filter(p => !p.current).map((p, i) => h('button', {
+        class: 'linkish', type: 'button', text: `Use ${p.name} (${i + 1})`,
+        onclick: () => begin('signin-codex', root, onDone, { profile: p.id }),
+      })),
+      profiles?.length ? h('button', { class: 'linkish', type: 'button',
+        text: 'Use another ChatGPT account',
+        onclick: () => begin('signin-codex', root, onDone, { profile: '' }),
+      }) : null],
   });
 }
 
@@ -601,7 +610,8 @@ function draw(root, now, onDone) {
     h('h2', { class: 'ready-h' }, h('span', { class: 'ready-n', text: '1' }), 'An AI to read with',
       h('span', { class: 'ready-h-note', text: anyAi ? '' : ' — any one of these is enough' })),
     h('div', { class: 'ready-cards' }, now.portable ? null : aiCard('claude', accounts, now, root, onDone),
-      now.portable ? portableCodexCard(accounts, root, onDone) : aiCard('codex', accounts, now, root, onDone),
+      now.portable ? portableChatGPTCard(accounts, now.chatgpt_profiles, root, onDone)
+        : aiCard('codex', accounts, now, root, onDone),
       hostCard('deepseek', accounts, now, root, onDone),
       hostCard('openrouter', accounts, now, root, onDone)),
     // Another way still, for those who want none of these (openweight.py).

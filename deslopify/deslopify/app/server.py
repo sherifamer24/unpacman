@@ -612,9 +612,9 @@ def create_app(cfg: Config | None = None, *, model: str | None = None,
     cfg = replace(cfg, accounts={key: account for key, account in cfg.accounts.items()
                                  if not portable.enabled() or key in portable.ENDPOINTS})
     if portable.enabled():
-        from . import portable_codex
+        from . import portable_chatgpt
 
-        cfg.accounts[portable_codex.ACCOUNT] = portable_codex.account(cfg)
+        cfg.accounts[portable_chatgpt.ACCOUNT] = portable_chatgpt.account()
         cfg.accounts["arxiv"] = Account(id="arxiv", provider="open", auth="local",
                                         label="arXiv", max_concurrent=1)
     # Kept beside atelier.local.toml, and like it never committed.
@@ -1255,7 +1255,13 @@ def create_app(cfg: Config | None = None, *, model: str | None = None,
         st = state_of(request)
         assert st.ready is not None
         now = await st.ready.aget(fresh=fresh)
-        return now.to_dict() | {"jobs": [j.to_dict() for j in st.ready.jobs.values()]}
+        result = now.to_dict() | {"jobs": [j.to_dict() for j in st.ready.jobs.values()]}
+        if portable.enabled():
+            from . import portable_chatgpt
+
+            profile = portable_chatgpt.snapshot(st.cfg)
+            result["chatgpt_profiles"] = profile["profiles"]
+        return result
 
     @app.post("/api/ready/{kind}")
     async def api_ready_start(request: Request, kind: str) -> dict[str, Any]:
@@ -1279,11 +1285,32 @@ def create_app(cfg: Config | None = None, *, model: str | None = None,
                 raise HTTPException(409, f"A reading is using {ready.PROVIDER_NAMES[provider]} "
                                          f"now. {then} once it has finished.")
         try:
+            if portable.enabled() and kind == "signin-codex":
+                choice = (await _json(request)).get("profile")
+                port = st.control.port if st.control else request.url.port
+                return st.ready.start(kind, callback_port=port or 80,
+                                      profile=choice if isinstance(choice, str) else None).to_dict()
             return st.ready.start(kind).to_dict()
         except ready.Busy as exc:
             raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from exc
+
+    @app.get("/auth/callback", include_in_schema=False)
+    async def chatgpt_callback(request: Request) -> Response:
+        # This is the OAuth browser redirect, authenticated by the pending
+        # attempt's one-time state. Ordinary control routes still need a token.
+        checker = state_of(request).ready
+        login = checker.chatgpt_login if isinstance(checker, ready.Checker) else None
+        headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+                   "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'"}
+        query = request.query_params
+        if (request.url.hostname != "127.0.0.1" or login is None
+                or any(len(query.getlist(key)) > 1 for key in ("state", "code", "client_id", "error"))
+                or not login.receive(query)):
+            return Response("This ChatGPT sign-in request is no longer valid. Return to Unpacman.",
+                            status_code=400, headers=headers, media_type="text/plain")
+        return Response(status_code=303, headers=headers | {"Location": "/#/ready"})
 
     @app.get("/api/ready/job/{ident}")
     async def api_ready_job(request: Request, ident: str) -> dict[str, Any]:
@@ -2709,12 +2736,14 @@ def _offers(st: AppState, harness: Harness) -> tuple[list[agents.Offer], agents.
     offers = agents.offered(st.cfg, harness, extra=st.model, open_models=found,
                             catalog=st.catalog.snapshot() if st.catalog is not None else None)
     if portable.enabled():
-        from . import portable_codex
+        from . import portable_chatgpt
 
-        if portable_codex.signed_in(st.cfg):
-            offers.insert(0, agents.Offer(portable_codex.ACCOUNT, "codex", "ChatGPT",
-                                         (portable_codex.MODEL,), ("low", "medium", "high"),
-                                         portable_codex.MODEL))
+        models = portable_chatgpt.snapshot(st.cfg).get("models", [])
+        if models:
+            choices = tuple(m["slug"] for m in models)
+            offers.insert(0, agents.Offer(portable_chatgpt.ACCOUNT, "codex", "ChatGPT plan",
+                                         choices, ("low", "medium", "high"), choices[0],
+                                         model_labels={m["slug"]: m["name"] for m in models}))
     return offers, agents.default_agent(st.cfg, harness, offers,
                                         model=st.model, effort=st.effort)
 
@@ -2732,6 +2761,8 @@ def _explainer_default(reading: readings.Reading | None, offers: list[agents.Off
         if offer.account != written.get("account") or not written.get("model"):
             continue
         model = str(written["model"])
+        if portable.enabled() and offer.account == "codex" and model not in offer.models:
+            model = offer.default_model
         return agents.Agent(account=offer.account, provider=offer.provider,
                             model=model, effort="high",
                             custom=model not in offer.models)

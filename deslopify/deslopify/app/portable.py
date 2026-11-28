@@ -71,7 +71,7 @@ async def chat(cfg: Config, account_id: str, model: str, system: str, prompt: st
                ) -> AsyncIterator[tuple[str, str | dict]]:
     account = cfg.account(account_id)
     if account and account.provider == "codex":
-        from .portable_codex import complete
+        from .portable_chatgpt import complete
 
         text, counts = await complete(cfg, model, system, prompt, effort=effort, timeout=timeout)
         yield "delta", text

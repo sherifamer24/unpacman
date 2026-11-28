@@ -121,6 +121,7 @@ class Offer:
     models: tuple[str, ...]
     efforts: tuple[str, ...]
     default_model: str
+    model_labels: dict[str, str] | None = None
 
 
 # --------------------------------------------------------------------------
@@ -411,7 +412,7 @@ def choose(offers: list[Offer], default: Agent | None, *, account: str | None = 
 
 
 def caps(cfg: Config, harness: Harness, model: str, *, max_usd: float | None,
-         max_minutes: float | None) -> dict[str, float | None]:
+         max_minutes: float | None, included_in_plan: bool = False) -> dict[str, float | None]:
     """The limits a reading on `model` will run under, for the page to state.
 
     The same rule as `plan_run`: a model with no per-token price cannot be held
@@ -421,7 +422,7 @@ def caps(cfg: Config, harness: Harness, model: str, *, max_usd: float | None,
     b = harness.budget
     usd = max_usd if max_usd is not None else b.max_usd
     minutes = max_minutes if max_minutes is not None else b.max_minutes
-    if cfg.prices.lookup(model) is None:
+    if included_in_plan or cfg.prices.lookup(model) is None:
         usd = None
         if not (minutes or b.max_tokens_out or b.max_turns):
             minutes = b.max_minutes or 30.0
@@ -431,6 +432,9 @@ def caps(cfg: Config, harness: Harness, model: str, *, max_usd: float | None,
 def menu(cfg: Config, harness: Harness, offers: list[Offer], default: Agent | None, *,
          pinned: bool, max_usd: float | None, max_minutes: float | None) -> dict[str, Any]:
     """Everything the page needs to draw the choice."""
+    def included(offer: Offer) -> bool:
+        return offer.account == "codex" and bool(harness.metadata.get("portable_reader"))
+
     return {
         "groups": [{
             "account": o.account, "provider": o.provider, "label": o.label,
@@ -439,21 +443,22 @@ def menu(cfg: Config, harness: Harness, offers: list[Offer], default: Agent | No
             # A model through OpenRouter says so in its own name: a closed menu
             # shows the model, not its group, and "Claude Opus 5.5" from a
             # Claude plan and from OpenRouter's credit are billed differently.
-            "models": [{"id": m, "name": full_name(o.provider, m)
+            "models": [{"id": m, "name": (o.model_labels or {}).get(m, full_name(o.provider, m))
                         + (f" ({o.label})" if o.account == OPENROUTER else ""),
                         "small": is_small(m),
                         # Whether a dollar cap can bind at all: an unpriced
                         # model reports a cost of zero and is held to time.
-                        "priced": cfg.prices.lookup(m) is not None,
+                        "priced": not included(o) and cfg.prices.lookup(m) is not None,
                         # On this Mac: no cost at all, so time is the limit.
                         "free": bool(OPEN_MODELS.get(m, {}).get("free"))
                                 if o.provider == "open" else False,
                         "note": OPEN_MODELS.get(m, {}).get("note", "")
                                 if o.provider == "open" else "",
-                        "cap": caps(cfg, harness, m, max_usd=max_usd,
-                                    max_minutes=max_minutes)}
+                        "cap": caps(cfg, harness, m, max_usd=max_usd, max_minutes=max_minutes,
+                                    included_in_plan=included(o))}
                        for m in o.models],
             "efforts": [{"id": e, "name": EFFORT_NAMES.get(e, e)} for e in o.efforts],
+            **({"chatgpt_plan": True} if included(o) else {}),
             # Whether a reading on it can search the web for its references.
             "web": searches(o.provider, o.account),
         } for o in offers],

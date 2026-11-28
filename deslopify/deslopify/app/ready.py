@@ -37,11 +37,14 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from atelier.config import Account, Config, resolve_secret
 
 from .signins import REDIRECTS, VARIABLE, Signins
+
+if TYPE_CHECKING:
+    from .portable_chatgpt import Authorization
 
 PROVIDER_NAMES = {"claude": "Claude", "codex": "ChatGPT", "open": "Open-weight"}
 # The program each AI reads with here, and the site its sign-in page is on.
@@ -901,6 +904,7 @@ class Checker:
         # Whether a reading is using this AI ("claude", "codex") now: the
         # server, which knows the readings, says.
         self.in_use: Any = lambda provider: False
+        self.chatgpt_login: Authorization | None = None
 
     # -- measuring --------------------------------------------------------
 
@@ -916,15 +920,13 @@ class Checker:
     def measure(self) -> Readiness:
         prepare_environment(home=self.home)
         if platform_name() == "windows":
-            from . import portable_codex
+            from . import portable_chatgpt
             from .portable import ENDPOINTS
 
-            installed = portable_codex.executable(self.cfg).is_file()
-            logged_in = portable_codex.signed_in(self.cfg)
-            ais = [SignIn(account=portable_codex.ACCOUNT, provider="codex",
-                          installed=installed, signed_in=logged_in,
-                          plan="ChatGPT" if logged_in else "",
-                          version=portable_codex.VERSION if installed else "")]
+            profile = portable_chatgpt.snapshot(self.cfg)
+            ais = [SignIn(account=portable_chatgpt.ACCOUNT, provider="codex",
+                          installed=True, signed_in=profile["connected"],
+                          who=profile.get("who", ""), plan="ChatGPT plan")]
             ais.extend(open_status(a, None) for a in self.cfg.accounts.values() if a.id in ENDPOINTS)
             return Readiness(ais, Tex(), "PDFium", time.time(), portable=True)
         ais: list[SignIn] = []
@@ -1001,7 +1003,8 @@ class Checker:
         return next((j for j in self.jobs.values()
                      if j.kind == kind and j.state == "running"), None)
 
-    def start(self, kind: str) -> Job:
+    def start(self, kind: str, *, callback_port: int | None = None,
+              profile: str | None = None) -> Job:
         """Start installing or signing in; the job already running, if there is one."""
         if (current := self.running(kind)):
             return current
@@ -1015,8 +1018,9 @@ class Checker:
             "install-codex": ("Installing Codex (ChatGPT)", self._install_codex),
             "install-latex": ("Installing LaTeX", self._install_latex),
             "signin-claude": ("Signing in to Claude", self._signin_claude),
-            "signin-codex": ("Signing in to ChatGPT", self._signin_codex),
-            "signout-codex": ("Signing out of ChatGPT", self._signout_portable_codex),
+            "signin-codex": ("Signing in to ChatGPT", lambda job: self._signin_codex(
+                job, callback_port=callback_port, profile=profile)),
+            "signout-codex": ("Signing out of ChatGPT", self._signout_portable_chatgpt),
             "switch-claude": ("Signing in to Claude with another account, for unpacman only",
                               lambda job: self._switch(job, "claude")),
             "switch-codex": ("Signing in to ChatGPT with another account, for unpacman only",
@@ -1174,37 +1178,45 @@ class Checker:
     async def _signin_claude(self, job: Job) -> None:
         await self._signin(job, "claude")
 
-    async def _signin_codex(self, job: Job) -> None:
+    async def _signin_codex(self, job: Job, *, callback_port: int | None,
+                           profile: str | None) -> None:
         if platform_name() != "windows":
             await self._signin(job, "codex")
             return
-        from . import portable_codex
+        import httpx
+
+        from . import instance, portable_chatgpt
         from .portable import ReaderError
 
-        if not portable_codex.executable(self.cfg).is_file():
-            job.say("Downloading the Windows Codex CLI from OpenAI. This is a one-time download.")
-            try:
-                await asyncio.to_thread(portable_codex.install, self.cfg)
-            except ReaderError as exc:
-                raise JobFailed(str(exc)) from exc
-        job.say("Complete the official ChatGPT sign-in page in your browser, then return here.")
-        code = await job.run(portable_codex.auth_command(self.cfg, "login"),
-                             env=portable_codex.environment(self.cfg),
-                             timeout=SIGN_IN_TIMEOUT, url=_CODEX_PAGE)
-        if code != 0 or not portable_codex.signed_in(self.cfg):
-            raise JobFailed("ChatGPT sign-in did not finish. Close any other Codex sign-in window and try again.")
-        job.say("Signed in to ChatGPT. Codex reads with your plan.")
+        if not callback_port:
+            raise JobFailed("Open Unpacman from its Windows launcher to sign in to ChatGPT.")
+        try:
+            login = self.chatgpt_login = portable_chatgpt.Authorization(self.cfg, callback_port, profile)
+            job.url = login.url
+            job.say("Sign in to ChatGPT in your browser and allow Unpacman to use your plan.")
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(instance.open_browser, login.url)
+            async with asyncio.timeout(SIGN_IN_TIMEOUT):
+                await login.finish(self.cfg)
+        except ReaderError as exc:
+            raise JobFailed(str(exc)) from exc
+        except (httpx.HTTPError, TimeoutError) as exc:
+            raise JobFailed("ChatGPT sign-in did not finish. Check your connection and try again.") from exc
+        finally:
+            self.chatgpt_login = None
+            job.url = ""
+        job.say("Connected. Unpacman can read with your ChatGPT plan.")
 
-    async def _signout_portable_codex(self, job: Job) -> None:
+    async def _signout_portable_chatgpt(self, job: Job) -> None:
         if platform_name() != "windows":
             raise JobFailed("This sign-out action is for portable Windows.")
-        from . import portable_codex
+        from . import portable_chatgpt
+        from .portable import ReaderError
 
-        if portable_codex.executable(self.cfg).is_file():
-            code = await job.run(portable_codex.auth_command(self.cfg, "logout"),
-                                 env=portable_codex.environment(self.cfg), timeout=20)
-            if code != 0:
-                raise JobFailed("Codex could not sign out. Try again.")
+        try:
+            await portable_chatgpt.sign_out(self.cfg)
+        except ReaderError as exc:
+            raise JobFailed(str(exc)) from exc
         job.say("Signed out of ChatGPT in unpacman.")
 
     async def _signin(self, job: Job, provider: str) -> None:
@@ -1400,53 +1412,32 @@ class Job:
     async def run(self, argv: list[str], *, env: dict[str, str], timeout: float,
                   stdin: bool = False, url: re.Pattern[str] | None = None) -> int:
         """Run one program, keeping the tail of what it says; its exit code."""
+        self.proc = await asyncio.create_subprocess_exec(
+            *argv, env=env,
+            stdin=asyncio.subprocess.PIPE if stdin else asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True)
+
+        async def read() -> None:
+            assert self.proc and self.proc.stdout
+            while True:
+                chunk = await self.proc.stdout.readline()
+                if not chunk:
+                    return
+                text = _ANSI.sub("", chunk.decode("utf-8", errors="replace")).rstrip()
+                for line in text.split("\r"):
+                    if line.strip():
+                        self.lines.append(line.strip()[:400])
+                        if url and not self.url and (m := url.search(line)):
+                            self.url = m.group(0)
+
         try:
-            async with asyncio.timeout(timeout):
-                if sys.platform == "win32" and url is not None and not stdin:
-                    return await self._run_windows_browser(argv, env, url)
-                self.proc = await asyncio.create_subprocess_exec(
-                    *argv, env=env,
-                    stdin=asyncio.subprocess.PIPE if stdin else asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-                    start_new_session=sys.platform != "win32",
-                    creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
-                assert self.proc.stdout is not None
-                while chunk := await self.proc.stdout.readline():
-                    self._capture_output(chunk, url)
-                return await self.proc.wait()
+            await asyncio.wait_for(asyncio.gather(read(), self.proc.wait()), timeout)
         except TimeoutError:
             await self.kill()
             raise JobFailed("This took far longer than it should, and was stopped. "
                             "Check the internet connection and try again.") from None
-
-    def _capture_output(self, chunk: bytes, url: re.Pattern[str] | None) -> None:
-        output = _ANSI.sub("", chunk.decode("utf-8", errors="replace"))
-        for line in output.splitlines():
-            if line.strip():
-                self.lines.append(line.strip()[:400])
-                if url and not self.url and (match := url.search(line)):
-                    self.url = match.group(0)
-
-    async def _run_windows_browser(self, argv: list[str], env: dict[str, str],
-                                   url: re.Pattern[str]) -> int:
-        # A browser launched by the CLI can inherit stdout and hold a pipe open
-        # after the CLI exits. A file lets cancellation wait only for the CLI.
-        with tempfile.NamedTemporaryFile() as stream, open(
-            stream.name, "rb", opener=lambda path, flags: os.open(path, flags | os.O_TEMPORARY),
-        ) as output:
-            self.proc = await asyncio.create_subprocess_exec(
-                *argv, env=env, stdin=asyncio.subprocess.DEVNULL,
-                stdout=stream, stderr=asyncio.subprocess.STDOUT,
-                creationflags=subprocess.CREATE_NO_WINDOW)
-            pending = b""
-            while self.proc.returncode is None:
-                complete, newline, remainder = (pending + output.read()).rpartition(b"\n")
-                if newline:
-                    self._capture_output(complete, url)
-                pending = remainder
-                await asyncio.sleep(0.1)
-            self._capture_output(pending + output.read(), url)
-            return self.proc.returncode
+        return self.proc.returncode if self.proc.returncode is not None else -1
 
     async def send(self, text: str) -> bool:
         """Type a line into the program — the code Claude's sign-in page shows."""
@@ -1460,12 +1451,6 @@ class Job:
     async def kill(self) -> None:
         proc = self.proc
         if proc is None or proc.returncode is not None:
-            return
-        if sys.platform == "win32":
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(proc.wait(), 5)
             return
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, 15)
