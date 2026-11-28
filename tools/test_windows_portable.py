@@ -313,8 +313,9 @@ def check_native_codex(archive: Path) -> None:
                 else:
                     raise TimeoutError("The official Codex sign-in page did not open")
             finally:
-                request(record, path + "/cancel", {})
-            print("PASS: Official Windows Codex download and ChatGPT OAuth sign-in link")
+                stopped = json.loads(request(record, path + "/cancel", {}))
+            assert stopped["state"] == "cancelled", stopped["state"]
+            print("PASS: Official Windows Codex download, ChatGPT OAuth sign-in link and cancellation")
         python = str(app / "runtime/python.exe")
         probe = subprocess.run([python, "-X", "utf8", str(Path(__file__).resolve()),
                                 "--probe-codex-config"], cwd=app, capture_output=True,

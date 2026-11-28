@@ -1400,33 +1400,53 @@ class Job:
     async def run(self, argv: list[str], *, env: dict[str, str], timeout: float,
                   stdin: bool = False, url: re.Pattern[str] | None = None) -> int:
         """Run one program, keeping the tail of what it says; its exit code."""
-        self.proc = await asyncio.create_subprocess_exec(
-            *argv, env=env,
-            stdin=asyncio.subprocess.PIPE if stdin else asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-            start_new_session=sys.platform != "win32",
-            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
-
-        async def read() -> None:
-            assert self.proc and self.proc.stdout
-            while True:
-                chunk = await self.proc.stdout.readline()
-                if not chunk:
-                    return
-                text = _ANSI.sub("", chunk.decode("utf-8", errors="replace")).rstrip()
-                for line in text.split("\r"):
-                    if line.strip():
-                        self.lines.append(line.strip()[:400])
-                        if url and not self.url and (m := url.search(line)):
-                            self.url = m.group(0)
-
         try:
-            await asyncio.wait_for(asyncio.gather(read(), self.proc.wait()), timeout)
+            async with asyncio.timeout(timeout):
+                if sys.platform == "win32" and url is not None and not stdin:
+                    return await self._run_windows_browser(argv, env, url)
+                self.proc = await asyncio.create_subprocess_exec(
+                    *argv, env=env,
+                    stdin=asyncio.subprocess.PIPE if stdin else asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                    start_new_session=sys.platform != "win32",
+                    creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+                assert self.proc.stdout is not None
+                while chunk := await self.proc.stdout.readline():
+                    self._capture_output(chunk, url)
+                return await self.proc.wait()
         except TimeoutError:
             await self.kill()
             raise JobFailed("This took far longer than it should, and was stopped. "
                             "Check the internet connection and try again.") from None
-        return self.proc.returncode if self.proc.returncode is not None else -1
+
+    def _capture_output(self, chunk: bytes, url: re.Pattern[str] | None) -> None:
+        output = _ANSI.sub("", chunk.decode("utf-8", errors="replace"))
+        for line in output.splitlines():
+            if line.strip():
+                self.lines.append(line.strip()[:400])
+                if url and not self.url and (match := url.search(line)):
+                    self.url = match.group(0)
+
+    async def _run_windows_browser(self, argv: list[str], env: dict[str, str],
+                                   url: re.Pattern[str]) -> int:
+        # A browser launched by the CLI can inherit stdout and hold a pipe open
+        # after the CLI exits. A file lets cancellation wait only for the CLI.
+        with tempfile.NamedTemporaryFile() as stream, open(
+            stream.name, "rb", opener=lambda path, flags: os.open(path, flags | os.O_TEMPORARY),
+        ) as output:
+            self.proc = await asyncio.create_subprocess_exec(
+                *argv, env=env, stdin=asyncio.subprocess.DEVNULL,
+                stdout=stream, stderr=asyncio.subprocess.STDOUT,
+                creationflags=subprocess.CREATE_NO_WINDOW)
+            pending = b""
+            while self.proc.returncode is None:
+                complete, newline, remainder = (pending + output.read()).rpartition(b"\n")
+                if newline:
+                    self._capture_output(complete, url)
+                pending = remainder
+                await asyncio.sleep(0.1)
+            self._capture_output(pending + output.read(), url)
+            return self.proc.returncode
 
     async def send(self, text: str) -> bool:
         """Type a line into the program — the code Claude's sign-in page shows."""
@@ -1444,7 +1464,8 @@ class Job:
         if sys.platform == "win32":
             with contextlib.suppress(ProcessLookupError):
                 proc.kill()
-            await proc.wait()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(proc.wait(), 5)
             return
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, 15)
