@@ -331,14 +331,16 @@ def probe_codex_config() -> None:
     cfg = load_config()
     executable = str(portable_codex.executable(cfg))
     result = subprocess.run(
-        [executable, "--strict-config", "--ignore-user-config",
-         *portable_codex._settings(portable_codex.READER_CONFIG), "features", "list"],
+        [executable, *portable_codex._settings(portable_codex.READER_CONFIG), "features", "list"],
         env=portable_codex.environment(cfg), capture_output=True, text=True,
         encoding="utf-8", timeout=20)
     if result.returncode:
         raise RuntimeError(result.stderr[:2000])
     assert any(row.split()[0] == "shell_tool" and row.split()[-1] == "false"
                for row in result.stdout.splitlines() if row.strip()), result.stdout[:1500]
+    reader = portable_codex.reader_command(cfg, model=portable_codex.MODEL, effort="high")
+    subprocess.run([*reader[:-1], "--help"], env=portable_codex.environment(cfg),
+                   capture_output=True, check=True, timeout=20)
 
 
 if __name__ == "__main__":
