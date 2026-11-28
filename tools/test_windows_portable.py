@@ -11,6 +11,7 @@ import json
 import os
 import re
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -88,14 +89,21 @@ def installed_server(app: Path, *, mock: bool = False):
         port = sock.getsockname()[1]
     env = os.environ.copy()
     system = Path(os.environ["SYSTEMROOT"])
-    env.update(ATELIER_ROOT=str(app), UNPACMAN_PORTABLE="1",
-               PATH=os.pathsep.join((str(system / "System32"), str(system))))
-    options = f"--no-browser --port {port}"
+    env["PATH"] = os.pathsep.join((str(system / "System32"), str(system)))
+    python = app / "runtime/python.exe"
+    script = Path(__file__).resolve()
+    probe = app / "browser-launch.txt"
     if mock:
-        command = [str(app / "runtime/python.exe"), "-X", "utf8", "-B",
-                   str(Path(__file__).resolve()), "--mock-server", str(port)]
+        env.update(ATELIER_ROOT=str(app), UNPACMAN_PORTABLE="1")
+        command = [str(python), "-X", "utf8", "-B", str(script), "--mock-server", str(port)]
     else:
-        command = f'cmd.exe /d /s /c ""Start unpacman.cmd" {options}"'
+        env.pop("ATELIER_ROOT", None)
+        env.pop("UNPACMAN_PORTABLE", None)
+        # Receive the URL chosen by the Windows launcher without relying on a
+        # default browser association on a headless Windows test runner.
+        env["BROWSER"] = (f'"{python.as_posix()}" -X utf8 "{script.as_posix()}" '
+                          f'--browser-probe "{probe.as_posix()}" "--browser-url=%s"')
+        command = [str(app / "Unpacman.exe"), "--port", str(port)]
     log = app.parent / ("mock-server.log" if mock else "server.log")
     record = {}
     process = None
@@ -105,8 +113,9 @@ def installed_server(app: Path, *, mock: bool = False):
                                        stderr=subprocess.STDOUT)
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
-            if process.poll() is not None:
-                raise RuntimeError(f"The portable launch exited with {process.returncode}")
+            code = process.poll()
+            if code is not None and (mock or code != 0):
+                raise RuntimeError(f"The portable launch exited with {code}")
             try:
                 current = json.loads((app / SERVER).read_bytes())
                 if current["port"] == port:
@@ -119,17 +128,30 @@ def installed_server(app: Path, *, mock: bool = False):
             time.sleep(0.15)
         else:
             raise TimeoutError("The portable app did not start")
+        if not mock:
+            assert process.wait(timeout=15) == 0
+            assert record["background"]
+            assert probe.read_text(encoding="utf-8") == record["url"] + "#auth=" + record["token"]
+            # Starting the EXE again from another working directory reopens
+            # the same instance. Its server keeps running after both launches.
+            subprocess.run(command, cwd=app.parent, env=env, timeout=15, check=True)
+            assert json.loads((app / SERVER).read_bytes())["pid"] == record["pid"]
+            assert json.loads(request(record, "/api/hello"))["pid"] == record["pid"]
         yield record
     except BaseException:
-        if log.is_file():
-            line = log.read_text(encoding="utf-8", errors="replace")
-            print(re.sub(r"#auth=[A-Za-z0-9_-]+", "#auth=[test token]", line), file=sys.stderr)
+        for path in (log, app / "var" / "unpacman.log"):
+            if path.is_file():
+                line = path.read_text(encoding="utf-8", errors="replace")
+                print(re.sub(r"#auth=[A-Za-z0-9_-]+", "#auth=[test token]", line), file=sys.stderr)
         raise
     finally:
-        if record and process is not None and process.poll() is None:
-            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                request(record, "/api/quit", {"force": True})
-                process.wait(timeout=15)
+        if record:
+            request(record, "/api/quit", {"force": True})
+            deadline = time.monotonic() + 15
+            while (app / SERVER).exists() and time.monotonic() < deadline:
+                time.sleep(0.1)
+            if process is not None and mock:
+                process.wait(timeout=10)
         if process is not None and process.poll() is None:
             process.kill()
             process.wait(timeout=5)
@@ -150,6 +172,10 @@ def browser_smoke(archive: Path) -> None:
         with zipfile.ZipFile(archive) as unpacman:
             unpacman.extractall(directory)
         app = directory / "unpacman-windows-portable"
+        launcher = (app / "Unpacman.exe").read_bytes()
+        pe_offset, = struct.unpack_from("<I", launcher, 0x3C)
+        # IMAGE_SUBSYSTEM_WINDOWS_GUI. The EXE has no console of its own.
+        assert struct.unpack_from("<H", launcher, pe_offset + 24 + 68) == (2,)
         dataset = {"name": "test paper.pdf", "mimeType": "application/pdf", "buffer": paper_pdf()}
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
@@ -176,7 +202,7 @@ def browser_smoke(archive: Path) -> None:
                 panel.get_by_role("link", name="Look at the paper first").click()
                 expect(panel.locator(".pdf-page canvas").first).to_be_visible(timeout=15_000)
                 expect(panel.locator(".pdf-page .textLayer").first).to_contain_text(TITLE, timeout=15_000)
-                print("PASS: Windows launcher, unauthenticated onboarding, PDF upload and PDF.js rendering")
+                print("PASS: GUI EXE opened the browser URL twice using one server; PDF upload and display")
 
             moved = directory / "Relocated copy"
             app.rename(moved)
@@ -244,7 +270,12 @@ if __name__ == "__main__":
     parser.add_argument("archive", type=Path, nargs="?")
     parser.add_argument("--live-arxiv", action="store_true")
     parser.add_argument("--mock-server", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--browser-probe", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--browser-url", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.browser_probe:
+        args.browser_probe.write_text(args.browser_url, encoding="utf-8")
+        sys.exit(0)
     if args.mock_server:
         sys.exit(serve_mock(args.mock_server))
     if args.archive is None:

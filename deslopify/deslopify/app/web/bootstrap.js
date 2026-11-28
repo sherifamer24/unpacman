@@ -18,7 +18,9 @@ function locked() {
   // On Windows (WSL) the address is printed in unpacman's own window (wsl.py).
   message.textContent = document.documentElement.dataset.platform === 'wsl'
     ? 'Open unpacman from the Start menu, or use the full address printed in its own window.'
-    : 'Open unpacman from its icon, or use the full URL printed when you start it in Terminal.';
+    : document.documentElement.dataset.platform === 'windows'
+      ? 'Double-click Unpacman.exe to open this copy in your browser.'
+      : 'Open unpacman from its icon, or use the full URL printed when you start it in Terminal.';
   view.replaceChildren(message);
 }
 

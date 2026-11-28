@@ -1838,7 +1838,7 @@ function paintReading(view, status) {
                           : `continues, and unpacman keeps the ${onMac ? 'Mac' : 'computer'} awake `
                             + 'until it is done. Closing the lid would pause it.')
                         // On Windows, unpacman is its own window (wsl.py).
-                        + (onMac ? '' : ' Keep unpacman’s own window open.') }),
+                        + (onMac || portable ? '' : ' Keep unpacman’s own window open.') }),
       kind === 'search' ? null : h('a', { class: 'linkish', href: `#/p/${slug}/paper`,
         text: kind === 'collection' ? 'Look at the papers while you wait'
           : 'Read the paper while you wait' }),

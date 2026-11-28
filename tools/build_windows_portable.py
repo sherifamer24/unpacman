@@ -1,12 +1,13 @@
 """Build the self-contained Windows x64 ZIP from a clean or local checkout.
 
-Requires Python 3.13 and uv on the build machine. The target machine needs
-neither. Dependencies are selected for Windows from the committed uv.lock.
+Requires Python 3.13, uv and Go on the build machine. The target machine
+uses the bundled runtime and locked Windows dependencies.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import shutil
 import subprocess
 import tempfile
@@ -19,17 +20,13 @@ PYTHON_VERSION = "3.13.14"
 PYTHON_SHA256 = "90b4e5b9898b72d744650524bff92377c367f44bd5fbd09e3148656c080ad907"
 PYTHON_URL = (f"https://www.python.org/ftp/python/{PYTHON_VERSION}/"
               f"python-{PYTHON_VERSION}-embed-amd64.zip")
-LAUNCH = r"""@echo off
-setlocal
-pushd "%~dp0" || exit /b 1
-set "ATELIER_ROOT=%CD%"
-set "UNPACMAN_PORTABLE=1"
-"runtime\python.exe" -X utf8 -B -m deslopify.app %*
-set "UNPACMAN_EXIT=%ERRORLEVEL%"
-popd
-if not "%UNPACMAN_EXIT%"=="0" if "%~1"=="" pause
-exit /b %UNPACMAN_EXIT%
-"""
+
+
+def build_launcher(target: Path) -> None:
+    env = os.environ | {"GOOS": "windows", "GOARCH": "amd64", "CGO_ENABLED": "0"}
+    subprocess.run(["go", "build", "-trimpath", "-ldflags=-s -w -H=windowsgui",
+                    "-o", str(target), str(ROOT / "tools" / "unpacman_windows.go")],
+                   env=env, cwd=ROOT, check=True)
 
 
 def package(destination: Path, python_archive: Path | None) -> None:
@@ -69,7 +66,7 @@ def package(destination: Path, python_archive: Path | None) -> None:
         for name in ("LICENSE", "atelier.toml", "accounts.toml", "pricing.toml"):
             shutil.copyfile(ROOT / name, app / name)
         shutil.copyfile(ROOT / "WINDOWS-PORTABLE.md", app / "READ ME FIRST.md")
-        (app / "Start unpacman.cmd").write_text(LAUNCH, encoding="ascii", newline="\r\n")
+        build_launcher(app / "Unpacman.exe")
         # A temporary archive in the output folder keeps an interrupted build
         # from replacing the last successfully built release.
         result = destination / f"{app.name}-x64.zip"

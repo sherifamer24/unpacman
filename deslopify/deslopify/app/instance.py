@@ -164,14 +164,17 @@ def start_background(root: Path, *, host: str, port: int, extra: list[str],
     return its address once it answers. Raises RuntimeError if it does not."""
     log = rotate_log(root)
     url = f"http://{host}:{port}/"
+    windows = sys.platform == "win32"
+    interpreter = [sys.executable, "-X", "utf8", "-B"] if windows else [sys.executable]
     with log.open("a", encoding="utf-8") as fh:
         fh.write(f"\n--- started from its icon, {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
         fh.flush()
         proc = subprocess.Popen(
-            [sys.executable, "-m", "deslopify.app", "--no-browser", "--port", str(port),
+            [*interpreter, "-m", "deslopify.app", "--no-browser", "--port", str(port),
              "--background", *extra],
             cwd=root, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
-            start_new_session=True, close_fds=True)
+            start_new_session=not windows, close_fds=True,
+            creationflags=subprocess.CREATE_NO_WINDOW if windows else 0)
     deadline = time.time() + wait
     while time.time() < deadline:
         if launch_url := find_running(root):

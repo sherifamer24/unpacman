@@ -1,10 +1,9 @@
 # unpacman Portable for Windows
 
-For 64-bit Windows 10 or 11. Extract the entire ZIP to a writable folder and
-double-click **Start unpacman.cmd**. The app opens in your default browser. Keep
-the command window open while using the app. Use **Quit** in Advanced settings
-or press **Ctrl+C** in that window to stop it. Extract to a short path if Windows
-reports that a filename is too long.
+For 64-bit Windows 10 or 11. In File Explorer, right-click the ZIP and choose
+**Extract All**, then double-click **Unpacman.exe** in the extracted folder.
+It opens in your default browser. To close the app, choose **Quit** in
+**Advanced settings → This computer**. Double-click the same EXE to reopen it.
 
 The ZIP includes Python, the PDF reader, and the app. There is no installer or
 administrator step. No WSL, Ubuntu, Git, or Node.js installation is needed.
@@ -29,12 +28,12 @@ on the computer.
 
 ## Build from source
 
-With Python 3.13 and uv on the build machine, run this from the repository root:
+With Python 3.13, uv and Go on the build machine, run this from the repository root:
 
 ```text
 python tools/build_windows_portable.py
 ```
 
 The resulting `dist/unpacman-windows-portable-x64.zip` contains the runtime and
-locked Windows dependencies. To check a built copy from Command Prompt, run
-`"Start unpacman.cmd" --self-check` inside the extracted folder.
+locked Windows dependencies. The Windows build workflow tests the extracted
+ZIP through the same EXE.

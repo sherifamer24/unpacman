@@ -697,7 +697,7 @@ def create_app(cfg: Config | None = None, *, model: str | None = None,
     # A refused tab of its own says how unpacman is opened again: from the
     # Start menu on Windows (wsl.py), from its icon elsewhere.
     app.add_middleware(security.LocalControlSecurity, token=token,
-                       launcher="with Start unpacman.cmd" if portable.enabled()
+                       launcher="with Unpacman.exe" if portable.enabled()
                        else "from the Start menu" if ready.platform_name() == "wsl"
                        else "from its icon")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(trusted_hosts),

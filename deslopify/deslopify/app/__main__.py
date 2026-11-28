@@ -147,7 +147,7 @@ def main(argv: list[str] | None = None) -> int:
     root = cfg.root
 
     if args.make_app and ready.platform_name() == "windows":
-        print("Open Start unpacman.cmd in the extracted portable folder.")
+        print("Open Unpacman.exe in the extracted portable folder.")
         return 0
 
     if args.make_app and ready.platform_name() == "wsl":
@@ -242,7 +242,11 @@ def main(argv: list[str] | None = None) -> int:
                 instance.alert("unpacman could not start", str(exc))
                 return 1
         if not args.no_browser:
-            instance.open_browser(url)
+            opened = instance.open_browser(url)
+            if not opened and sys.platform == "win32":
+                print("Windows could not open the default browser. Set a default browser "
+                      "in Windows Settings, then open Unpacman again.", file=sys.stderr)
+                return 1
         return 0
 
     import uvicorn
